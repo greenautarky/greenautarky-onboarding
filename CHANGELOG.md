@@ -1,3 +1,8 @@
+## Unreleased
+
+- **`/api/greenautarky_site/wifi`: the resident can add their own Wi-Fi** (Odoo #2227; ships only after the uplink failover proof #2228). Master user or administrator, checked on the server. Before: only the install Wi-Fi and the dongle. After: the request is validated, the privacy notice (name and password stay on the device) is acknowledged and recorded without the credentials, and a private request file is handed to the host, which joins verified and falls back automatically. Companion: OS `ga-customer-wifi`, card in ga-frontend-bundle.
+- Tests: `test_customer_wifi_route.py` (credentials never in the store, a log or an answer; role gate; validation; stale request deleted).
+
 ## 2.16.0
 
 - **An onboarding reset forgets the telemetry decision instead of recording one.** Before: the reset put the telemetry tiers back to their starting values through `async_set_preferences`, which records a decision (`accepted_at`, policy version), so a choice nobody made was on record. After: the reset calls `async_clear_preferences` and the stored record is removed; with no record the device sends neither tier, as after a fresh install, and the wizard's telemetry page starts from its defaults. The reset answer reads `telemetry_reset: "cleared"` (was `"reset"`). Needs greenautarky-telemetry 0.2.5; with an older one the reset answers 500 `telemetry_component_outdated` and changes nothing.

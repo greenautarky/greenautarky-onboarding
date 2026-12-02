@@ -66,6 +66,7 @@ from .consent_views import (
     GAConsentStatusView,
 )
 from .console_login import GAConsoleLoginView, _migrate_legacy_console_secret
+from .customer_wifi import GACustomerWifiView
 from .const import DOMAIN, STORAGE_KEY, STORAGE_VERSION
 from .household import (
     GAHouseholdResetView,
@@ -331,6 +332,8 @@ async def _async_setup_common(hass: HomeAssistant) -> bool:
     hass.http.register_view(GAOnboardingTelemetryView())
     hass.http.register_view(GALedConfigView())
     hass.http.register_view(GAOnboardingEthernetView())
+    # Odoo #2227: the resident's own Wi-Fi (master/admin, authenticated).
+    hass.http.register_view(GACustomerWifiView())
     # ADR-0008 / KB #184: GACI pushes the flat's rooms in at
     # installation, before anyone has onboarded. Reached through
     # Supervisor's Core proxy, so it needs no user account.
