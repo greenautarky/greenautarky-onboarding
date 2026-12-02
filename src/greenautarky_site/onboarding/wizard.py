@@ -14,7 +14,6 @@ import base64
 import importlib
 import json
 import logging
-import subprocess
 from datetime import UTC, datetime
 from urllib.parse import urlencode
 
@@ -30,6 +29,7 @@ from .. import dashboards
 from ..consent import async_record_consent, get_outdated_consents
 from ..console_as import ACCOUNT_MARKER_KEY, record_account
 from ..const import REQUIRED_FOR_COMPLETE, SITE_DEFAULT_LANGUAGE
+from ..ethernet_host import async_host_request
 from ..household.dashboards_admin import _reconcile_dashboard_visibility
 from ..household.masters import _read_master_user_ids, _write_master_users
 from ..household.sub_users import _async_create_linked_person
@@ -694,16 +694,14 @@ class GAOnboardingEthernetView(HomeAssistantView):
         )
 
         if enable_ethernet:
-
-            def _enable_ethernet() -> None:
-                subprocess.run(
-                    ["ga-manage-ethernet", "enable"],
-                    timeout=10,
-                    check=False,
-                )
-
+            # Core cannot run host commands: until 2.17.0 this called
+            # ``ga-manage-ethernet`` inside the Core container, where it does
+            # not exist, so "enable" answered 500 on a device. The host does it
+            # (ethernet_settings.async_host_request).
             try:
-                await hass.async_add_executor_job(_enable_ethernet)
+                answer = await async_host_request(hass, "enable")
+                if answer.get("ok") is not True:
+                    raise RuntimeError(f"host refused: {answer!r}")
             except Exception:
                 _LOGGER.exception("Failed to enable Ethernet")
                 return web.json_response(

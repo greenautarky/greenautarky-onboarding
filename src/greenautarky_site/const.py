@@ -94,6 +94,12 @@ DATENSCHUTZ_URL = "https://greenautarky.com/datenschutz"
 # into the addon (which sees it as /homeassistant/ga/ on current Supervisor).
 RESET_REQUEST_FILE = "ga/reset-request.json"
 RESET_STATUS_FILE = "ga/reset-status.json"
+
+# The resident's Ethernet choice after onboarding (Settings, Odoo #2226).
+# Core cannot reach the host, so it files a request that a host service answers
+# (see ethernet_settings.py). Relative to hass.config.path().
+ETHERNET_REQUEST_FILE = "ga/ga-ethernet-request.json"
+ETHERNET_RESULT_FILE = "ga/ga-ethernet-result.json"
 # Bump when the marker payload changes shape; ga_manager refuses anything it
 # does not know, so an old addon can never misread a new request.
 RESET_REQUEST_SCHEMA_VERSION = 1
