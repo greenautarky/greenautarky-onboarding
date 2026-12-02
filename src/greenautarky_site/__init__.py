@@ -67,6 +67,7 @@ from .consent_views import (
 )
 from .console_login import GAConsoleLoginView, _migrate_legacy_console_secret
 from .const import DOMAIN, STORAGE_KEY, STORAGE_VERSION
+from .ethernet_settings import GAEthernetSettingsView
 from .household import (
     GAHouseholdResetView,
     GAMasterConsolePageView,
@@ -331,6 +332,8 @@ async def _async_setup_common(hass: HomeAssistant) -> bool:
     hass.http.register_view(GAOnboardingTelemetryView())
     hass.http.register_view(GALedConfigView())
     hass.http.register_view(GAOnboardingEthernetView())
+    # The resident's Ethernet choice after onboarding (Settings, Odoo #2226).
+    hass.http.register_view(GAEthernetSettingsView())
     # ADR-0008 / KB #184: GACI pushes the flat's rooms in at
     # installation, before anyone has onboarded. Reached through
     # Supervisor's Core proxy, so it needs no user account.

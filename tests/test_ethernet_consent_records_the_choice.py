@@ -42,8 +42,11 @@ def seeded(hass, monkeypatch):
     monkeypatch.setattr(pin_module, "_pin_required", lambda _hass: False)
     st: dict[str, Any] = {"completed": False, "steps_done": [], "consents": {}}
     hass.data[DOMAIN] = {"store": _FakeStore(), "state": st}
-    # The enable branch shells out to ga-manage-ethernet; not the subject here.
-    monkeypatch.setattr(wizard_module.subprocess, "run", lambda *a, **k: None)
+    # The enable branch asks the host (ethernet_host); not the subject here.
+    async def _host_enable(_hass, _action, timeout_s=None):
+        return {"ok": True, "enabled": True}
+
+    monkeypatch.setattr(wizard_module, "async_host_request", _host_enable)
     return st
 
 
