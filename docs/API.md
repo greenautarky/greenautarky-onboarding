@@ -25,6 +25,17 @@ top-level paths. `hass.callApi("get", "greenautarky_site/x")` from frontend JS.
 | POST `/api/greenautarky_site/complete` | open (pre-completion only) | Mark onboarding complete (registers panel teardown etc.). 409 `consent_missing` until a current GDPR consent is recorded. |
 | POST `/api/greenautarky_site/reset` | **token** (admin) | Reset wizard state so onboarding re-runs for a NEW resident. Before: kept `consents`, the telemetry preferences and `pin_verified`. After: clears `consents`, sets the `greenautarky_telemetry` preferences back to the wizard defaults (Tier 1 on, Tier 2 off) and `pin_verified` to false (PIN file and attempt counters untouched). Response `{"status":"ok","telemetry_reset":"reset"\|"absent"}`. A telemetry failure changes nothing (500, `telemetry_reset_failed`); a component older than 0.2.4 is a loud 500 `telemetry_component_outdated` (telemetry could not be reset, update the component) and changes nothing; a failure saving the wizard state after a successful telemetry reset leaves telemetry reset and returns 500 `state_save_failed`; retry is idempotent. A caller that needs a consent, a telemetry choice or the PIN proof redoes it. |
 
+## Ethernet choice in Settings (`ethernet_settings.py`, `ethernet_host.py`)
+
+Master or admin only (403 otherwise); the household's Einstellungen page uses it. Same consent record and same notice text and version as the wizard's Ethernet step.
+
+| Method+Path | Auth | What |
+|---|---|---|
+| GET `/api/greenautarky_site/ethernet_settings` | token (master/admin) | `notice` (`version`, `text.de/en` — word for word the wizard's Ethernet step), `withdraw_warning`, `consent` (`value`, `version`, `accepted_at` or null), and what the device says NOW: `host` (`ok`/`unavailable`), `enabled`, `can_disable`, and — when the switch is locked — `reason` + `reason_text.de/en`. |
+| POST `/api/greenautarky_site/ethernet_settings` | token (master/admin) | Body `{"enable_ethernet": true\|false}` (a real boolean, else 400). On: the device switches Ethernet on, then the consent is recorded. Off (withdrawal): the device decides. 200 and the consent recorded as `value: false` only if it switched off; **409** with `reason` when refused (no mobile connection set up, no working alternative connection measured right now, operator-fixed, or the alternative did not survive the switch and Ethernet was switched back on) — nothing is recorded then; **503** `host_unavailable` when the device does not answer — nothing changed, nothing recorded; 502 when the device failed to switch it on. |
+
+The withdrawal rule lives on the device, where the connection is measured, and is not repeated here: a card that hides its switch is not the guard, and neither is this route's own opinion. Core cannot run host commands, so it files `ga/ga-ethernet-request.json` and reads `ga/ga-ethernet-result.json` (`ethernet_host.py`).
+
 ## Password reset (`onboarding/password_reset.py`)
 
 | Method+Path | Auth | What |

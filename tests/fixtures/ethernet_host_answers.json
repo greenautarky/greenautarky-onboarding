@@ -1,0 +1,134 @@
+{
+  "check_ok": {
+    "alt_uplinks": "wlan0",
+    "can_withdraw": true,
+    "enabled": true,
+    "lte_expected": "true",
+    "lte_source": "default",
+    "ok": true,
+    "override": "",
+    "probes": [
+      {
+        "iface": "wlan0",
+        "ms_median": null,
+        "of": 2,
+        "ok": 0,
+        "reason": "stub",
+        "verdict": "clean"
+      }
+    ],
+    "reason": "ok"
+  },
+  "withdraw_already_off": {
+    "alt_uplinks": "wlan0",
+    "can_withdraw": true,
+    "enabled": false,
+    "lte_expected": "true",
+    "lte_source": "default",
+    "ok": true,
+    "override": "",
+    "probes": [
+      {
+        "iface": "wlan0",
+        "ms_median": null,
+        "of": 2,
+        "ok": 0,
+        "reason": "stub",
+        "verdict": "clean"
+      }
+    ],
+    "reason": "already_off"
+  },
+  "withdraw_forced": {
+    "alt_uplinks": "wlan0",
+    "can_withdraw": false,
+    "enabled": true,
+    "lte_expected": "true",
+    "lte_source": "default",
+    "ok": false,
+    "override": "force-boot",
+    "probes": [
+      {
+        "iface": "wlan0",
+        "ms_median": null,
+        "of": 2,
+        "ok": 0,
+        "reason": "stub",
+        "verdict": "clean"
+      }
+    ],
+    "reason": "forced"
+  },
+  "withdraw_no_alternative": {
+    "alt_uplinks": "",
+    "can_withdraw": false,
+    "enabled": true,
+    "lte_expected": "true",
+    "lte_source": "default",
+    "ok": false,
+    "override": "",
+    "probes": [],
+    "reason": "no_alternative_uplink"
+  },
+  "withdraw_no_lte": {
+    "alt_uplinks": "wlan0",
+    "can_withdraw": false,
+    "enabled": true,
+    "lte_expected": "false",
+    "lte_source": "declared",
+    "ok": false,
+    "override": "",
+    "probes": [
+      {
+        "iface": "wlan0",
+        "ms_median": null,
+        "of": 2,
+        "ok": 0,
+        "reason": "stub",
+        "verdict": "clean"
+      }
+    ],
+    "reason": "no_lte"
+  },
+  "withdraw_ok": {
+    "alt_uplinks": "wlan0",
+    "can_withdraw": true,
+    "enabled": false,
+    "lte_expected": "true",
+    "lte_source": "default",
+    "ok": true,
+    "override": "",
+    "probes": [
+      {
+        "iface": "wlan0",
+        "ms_median": null,
+        "of": 2,
+        "ok": 0,
+        "reason": "stub",
+        "verdict": "clean"
+      }
+    ],
+    "reason": "ok"
+  },
+  "withdraw_rolled_back": {
+    "alt_uplinks": "wlan0",
+    "can_withdraw": false,
+    "enabled": true,
+    "lte_expected": "true",
+    "lte_source": "default",
+    "ok": false,
+    "override": "",
+    "probes": [
+      {
+        "iface": "wlan0",
+        "ms_median": null,
+        "of": 2,
+        "ok": 0,
+        "reason": "stub",
+        "verdict": "clean"
+      }
+    ],
+    "reason": "uplink_lost_after_disable",
+    "rolled_back": true
+  }
+}

@@ -30,6 +30,11 @@ CONSENT_TYPES: dict[str, int] = {
 # "ethernet" was a consent type until 2.17.0 (Odoo #2262): the wizard no longer
 # asks. A stored ``consents.ethernet`` record is kept as history and ignored.
 LEGACY_CONSENT_ISSUES: tuple[str, ...] = ("consent_outdated_ethernet",)
+# Version of the Ethernet notice shown in Settings (Odoo #2226). NOT a consent
+# type: it must never raise a repair issue or be required to finish the wizard.
+# It is only the version written into ``consents.ethernet`` when the resident
+# changes the switch; bump it together with the notice text.
+ETHERNET_NOTICE_VERSION = 1
 
 # Consents the wizard must hold before ``complete`` may close it (Odoo #1004).
 # GDPR only: telemetry is not a versioned consent, and Ethernet is not asked in
@@ -94,6 +99,12 @@ DATENSCHUTZ_URL = "https://greenautarky.com/datenschutz"
 # into the addon (which sees it as /homeassistant/ga/ on current Supervisor).
 RESET_REQUEST_FILE = "ga/reset-request.json"
 RESET_STATUS_FILE = "ga/reset-status.json"
+
+# The resident's Ethernet choice after onboarding (Settings, Odoo #2226).
+# Core cannot reach the host, so it files a request that a host service answers
+# (see ethernet_settings.py). Relative to hass.config.path().
+ETHERNET_REQUEST_FILE = "ga/ga-ethernet-request.json"
+ETHERNET_RESULT_FILE = "ga/ga-ethernet-result.json"
 # Bump when the marker payload changes shape; ga_manager refuses anything it
 # does not know, so an old addon can never misread a new request.
 RESET_REQUEST_SCHEMA_VERSION = 1
