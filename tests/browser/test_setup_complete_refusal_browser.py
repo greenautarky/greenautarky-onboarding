@@ -44,7 +44,7 @@ def _json(status: int, body: dict) -> dict:
 
 
 async def _run(complete_answers: list[dict], *, after_first: str | None = None):
-    """Drive ethernet -> (complete answers in order). Returns observations."""
+    """Drive the last step (analytics) -> (complete answers in order). Returns observations."""
     seen: list[str] = []
     async with playwright_async.async_playwright() as pw:
         browser = await pw.chromium.launch()
@@ -92,8 +92,8 @@ async def _run(complete_answers: list[dict], *, after_first: str | None = None):
         # Last step of the wizard, set through the panel's own state.
         await page.evaluate(
             "() => { const p = document.querySelector('ha-panel-greenautarky-setup');"
-            " p._currentStep = 'ethernet'; return p.updateComplete; }")
-        await page.locator("ga-setup-ethernet ha-button:not(.back)").click()
+            " p._currentStep = 'analytics'; return p.updateComplete; }")
+        await page.locator("ga-setup-analytics ha-button:not(.back)").click()
         await page.wait_for_timeout(1200)
         out = {"path": page.url.replace(ORIGIN, ""), "seen": list(seen),
                "text": await page.evaluate("() => document.body.innerText") if "/greenautarky" in page.url else ""}
@@ -111,7 +111,7 @@ async def _run(complete_answers: list[dict], *, after_first: str | None = None):
             await page.go_back()
             await page.wait_for_timeout(600)
             out["path_after"] = page.url.replace(ORIGIN, "")
-            out["ethernet_visible_after"] = await page.locator("ga-setup-ethernet").is_visible()
+            out["last_step_visible_after"] = await page.locator("ga-setup-analytics").is_visible()
             out["notice_count_after"] = await page.locator(".ga-notice").count()
             out["recovery_after"] = await page.evaluate(
                 "() => document.querySelector('ha-panel-greenautarky-setup')._consentRecovery")
@@ -121,7 +121,7 @@ async def _run(complete_answers: list[dict], *, after_first: str | None = None):
                              if await page.locator(".ga-notice").count() else "")
             out["home_link"] = (await page.locator(".ga-notice a[href='/']").count()
                                 if out["notice"] else 0)
-            out["ethernet_visible"] = await page.locator("ga-setup-ethernet").is_visible()
+            out["last_step_visible"] = await page.locator("ga-setup-analytics").is_visible()
         await browser.close()
         return out
 
@@ -173,7 +173,7 @@ async def test_any_other_refusal_shows_a_generic_error_with_a_way_out(status, bo
     out = await _run([answer])
     assert out["path"].startswith("/greenautarky-setup"), f"redirected away on {status}: {out}"
     assert "konnte nicht abgeschlossen werden" in out["notice"], out
-    assert out["ethernet_visible"], out
+    assert out["last_step_visible"], out
     assert out["home_link"] == 1, f"no way out of the error notice: {out}"
     assert "HOME" not in out["seen"]
 
@@ -182,7 +182,7 @@ async def test_a_network_error_shows_a_generic_error_with_a_way_out():
     out = await _run([NETWORK_ERROR])
     assert out["path"].startswith("/greenautarky-setup"), out
     assert "konnte nicht abgeschlossen werden" in out["notice"], out
-    assert out["ethernet_visible"], out
+    assert out["last_step_visible"], out
     assert out["home_link"] == 1, out
     assert "HOME" not in out["seen"]
 
@@ -191,7 +191,7 @@ async def test_back_after_the_recovery_clears_the_notice_and_the_recovery_flag()
     out = await _run([_json(409, CONSENT_409)], after_first="back")
     assert out["gdpr_visible"] and out["notice"].strip() == DE_CONSENT, out
     assert out["path_after"].startswith("/greenautarky-setup"), out
-    assert out["ethernet_visible_after"], f"Back did not return to the last step: {out}"
+    assert out["last_step_visible_after"], f"Back did not return to the last step: {out}"
     assert out["notice_count_after"] == 0, f"the stale notice survived Back: {out}"
     assert out["recovery_after"] is False, f"the recovery flag survived Back: {out}"
 

@@ -9,7 +9,6 @@ STEP_PIN = "pin"
 STEP_ACCOUNT = "account"
 STEP_GDPR = "gdpr"
 STEP_TELEMETRY = "telemetry"
-STEP_ETHERNET = "ethernet"
 STEP_INFO = "info"
 STEP_COMPLETE = "complete"
 
@@ -27,18 +26,19 @@ PIN_MAX_DELAY = 3600  # 1 hour cap for exponential backoff
 # Bump the version number to trigger re-consent for all users.
 CONSENT_TYPES: dict[str, int] = {
     "gdpr": 1,
-    "ethernet": 1,
 }
+# "ethernet" was a consent type until 2.17.0 (Odoo #2262): the wizard no longer
+# asks. A stored ``consents.ethernet`` record is kept as history and ignored.
+LEGACY_CONSENT_ISSUES: tuple[str, ...] = ("consent_outdated_ethernet",)
 
 # Consents the wizard must hold before ``complete`` may close it (Odoo #1004).
-# GDPR only: Ethernet is a choice (recorded on OR off) and telemetry is not a
-# versioned consent, so neither is a precondition of finishing.
+# GDPR only: telemetry is not a versioned consent, and Ethernet is not asked in
+# the wizard at all (fleet-manager decides, per device).
 REQUIRED_FOR_COMPLETE: tuple[str, ...] = ("gdpr",)
 
 # Human-readable titles for consent types (German)
 CONSENT_TITLES: dict[str, str] = {
     "gdpr": "Datenschutzerklärung",
-    "ethernet": "Ethernet-Verbindung",
 }
 
 # ─── Sub-user (household) management — ADR-0006 ────────────────────────────

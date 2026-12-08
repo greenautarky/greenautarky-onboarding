@@ -13,7 +13,7 @@ but is also installable on stock Home Assistant by copying
 
 | Component | What |
 |---|---|
-| **Wizard** | 5-step onboarding (PIN → GDPR → Account → Telemetry → Ethernet → Complete). Customer-facing setup flow on a fresh GA device. |
+| **Wizard** | Onboarding (PIN → GDPR → Account → Telemetry → Complete; no Ethernet step since 2.17.0 — the fleet-manager switches Ethernet on, per device). Customer-facing setup flow on a fresh GA device. |
 | **Password reset** | PIN-gated reset for tenant users (admin accounts are explicitly protected). PIN is printed on the device label (static, immutable). |
 | **Operator auto-login** | `/api/ga_remote_login` accepts an HMAC-signed token from the fleet-manager and lands the operator on the dashboard logged in as the HA owner — no password typing required. |
 | **GDPR consent** | Tracked per consent-key + version. Repairs auto-issue when consents go stale. |
