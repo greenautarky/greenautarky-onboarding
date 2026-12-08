@@ -1,3 +1,9 @@
+## 2.18.0
+
+- **The resident can switch the Ethernet connection on and withdraw the consent again, in Settings (Odoo #2226).** Before: the wizard's Ethernet step was the only place the choice could be made, and it could only be recorded once; there was no way back. After: `GET/POST /api/greenautarky_site/ethernet_settings` (master or admin) serve the wizard's notice, same words, same version (a test compares them with the strings in the committed wizard bundle and pins the text to its version by hash), and record every change like the wizard does: `consents.ethernet` with `value`, `version`, `accepted_at`.
+- **Withdrawing is refused when it would leave the device without a connection.** No mobile connection set up for the installation, no other connection that works right now (measured on the device, not read from a cache), an operator-fixed setting, or an alternative that does not survive the switch (Ethernet is then switched back on): 409 with the reason, nothing recorded. A device that does not answer changes nothing (503). The rule is enforced on the device and by this route; the card's switch is only the display of it. Open and not decided here: where Ethernet is the only connection, whether the legal basis is contract necessity rather than consent.
+- Tests: `test_ethernet_settings_route.py` (the route against the real answers of the device script, kept as `tests/fixtures/ethernet_host_answers.json`), `test_ethernet_host_bridge.py`, `test_ethernet_notice_matches_wizard.py`, `tests/device/test_ethernet_settings_device.py`; red before, green after.
+
 ## 2.17.0
 
 The setup wizard no longer has an Ethernet step (Odoo #2262, BOSv1.6.2-rc2 gate finding F6). Owner decision 2026-12-04/08: Ethernet is OFF after provisioning and only the fleet-manager switches it on, per device (ga_manager option `ethernet.force_enabled`). The resident switch in Einstellungen is a separate 1.6.3 item (#2226).
