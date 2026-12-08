@@ -15,7 +15,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.storage import Store
 
-from .const import CONSENT_TITLES, CONSENT_TYPES, DOMAIN
+from .const import CONSENT_TITLES, CONSENT_TYPES, DOMAIN, LEGACY_CONSENT_ISSUES
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -38,6 +38,11 @@ def get_outdated_consents(state: dict[str, Any]) -> dict[str, int]:
 def async_check_and_create_issues(hass: HomeAssistant, state: dict[str, Any]) -> None:
     """Check for outdated consents and create/remove repair issues."""
     outdated = get_outdated_consents(state)
+
+    # Consent types that no longer exist: a repair issue they raised earlier is
+    # persistent and would otherwise stay for ever (Odoo #2262).
+    for legacy_issue in LEGACY_CONSENT_ISSUES:
+        ir.async_delete_issue(hass, DOMAIN, legacy_issue)
 
     for consent_type in CONSENT_TYPES:
         issue_id = f"consent_outdated_{consent_type}"
@@ -68,7 +73,7 @@ async def async_record_consent(
     """Record that a user has accepted the current version of a consent type.
 
     ``value`` is the choice behind the consent, for types that are a switch
-    (Ethernet on/off). It is stored as an extra ``value`` key; records without
+    (a switch, if one is ever added again). It is stored as an extra ``value`` key; records without
     it (all written before 2.12.3, and types that are plain acceptances) stay
     valid, and the version check never reads it.
 

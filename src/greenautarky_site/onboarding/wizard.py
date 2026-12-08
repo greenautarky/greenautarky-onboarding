@@ -14,7 +14,6 @@ import base64
 import importlib
 import json
 import logging
-import subprocess
 from datetime import UTC, datetime
 from urllib.parse import urlencode
 
@@ -663,10 +662,18 @@ class GAOnboardingTelemetryView(HomeAssistantView):
 
 
 class GAOnboardingEthernetView(HomeAssistantView):
-    """Handle Ethernet consent.
+    """Retired wizard step (Odoo #2262): answers 200 and does nothing.
 
-    Ethernet is disabled by default (set during provisioning by ga-flasher).
-    Users must actively consent to enable it during onboarding.
+    Owner decision 2026-12-04/08: Ethernet is OFF after provisioning and only
+    the fleet-manager switches it on, per device (ga_manager option
+    ``ethernet.force_enabled``). The wizard no longer asks, records no consent
+    and never touches the NIC. Until 2.16 this view ran ``ga-manage-ethernet``,
+    which does not exist in the Core container, so with the toggle ON (its
+    default) the resident got HTTP 500 (BOSv1.6.2-rc2 gate F6).
+
+    Kept, with the PIN and not-completed gates, so that an already-open page
+    from an older bundle gets a clean answer instead of 404/500. A stored
+    ``consents.ethernet`` from earlier runs is left untouched.
     """
 
     url = "/api/greenautarky_site/ethernet"
@@ -674,47 +681,13 @@ class GAOnboardingEthernetView(HomeAssistantView):
     requires_auth = False
 
     async def post(self, request: web.Request) -> web.Response:
-        """Save Ethernet preference and record consent."""
+        """Acknowledge and ignore."""
         hass: HomeAssistant = request.app["hass"]
         if err := _check_not_completed(hass):
             return err
         if err := _check_pin_verified(hass, request):
             return err
-
-        state = _get_state(hass)
-        store = _get_store(hass)
-
-        body = await request.json()
-        enable_ethernet = bool(body.get("enable_ethernet", False))
-
-        # Record consent via the version-tracked consent system, WITH the
-        # choice: until 2.12.3 "on" and "off" left the same record.
-        await async_record_consent(
-            hass, store, state, "ethernet", value=enable_ethernet
-        )
-
-        if enable_ethernet:
-
-            def _enable_ethernet() -> None:
-                subprocess.run(
-                    ["ga-manage-ethernet", "enable"],
-                    timeout=10,
-                    check=False,
-                )
-
-            try:
-                await hass.async_add_executor_job(_enable_ethernet)
-            except Exception:
-                _LOGGER.exception("Failed to enable Ethernet")
-                return web.json_response(
-                    {"message": "Failed to enable Ethernet"}, status=500
-                )
-
-        if "ethernet" not in state["steps_done"]:
-            state["steps_done"].append("ethernet")
-        await store.async_save(state)
-
-        return self.json({"status": "ok"})
+        return self.json({"status": "ok", "ethernet": "managed_by_fleet_manager"})
 
 
 class GAOnboardingCompleteView(HomeAssistantView):
@@ -733,8 +706,8 @@ class GAOnboardingCompleteView(HomeAssistantView):
         # 2.9.1 this step took an empty, unauthenticated POST and set
         # ``completed: true`` — the wizard vanished from a device that had no
         # resident account yet, and only an admin token could bring it back
-        # (measured on a bench device, 2026-09-16). Telemetry and Ethernet got
-        # the same gate: they record consents, and a consent nobody proved
+        # (measured on a bench device, 2026-09-16). Telemetry got
+        # the same gate: it records consents, and a consent nobody proved
         # physical access for is not one.
         if err := _check_pin_verified(hass, request):
             return err
