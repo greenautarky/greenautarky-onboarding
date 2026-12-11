@@ -16,15 +16,20 @@ from __future__ import annotations
 from aiohttp import web
 
 BYPASS_COOKIE = "ga_bypass"
-BYPASS_MAX_AGE_S = 3600
+BYPASS_MAX_AGE_S = 3600  # GET /admin
+#: Console login: must equal OPERATOR_SESSION_MS in ga-onboarding-redirect.js
+#: (pinned by tests/test_console_login_bypass_cookie.py).
+CONSOLE_BYPASS_MAX_AGE_S = 12 * 3600
 
 
-def set_bypass_cookie(response: web.StreamResponse) -> None:
+def set_bypass_cookie(
+    response: web.StreamResponse, max_age: int = BYPASS_MAX_AGE_S
+) -> None:
     """Mirror IndexView's cookie shape (frontend/__init__.py)."""
     response.set_cookie(
         BYPASS_COOKIE,
         "1",
-        max_age=BYPASS_MAX_AGE_S,
+        max_age=max_age,
         httponly=True,
         samesite="Lax",
         path="/",

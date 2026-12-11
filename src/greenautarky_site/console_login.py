@@ -79,7 +79,11 @@ _SEEN_NONCES: dict[str, float] = {}
 # The destination validator lives in its own import-free module so it can be
 # tested without standing up Home Assistant - see console_dest.py. The default
 # is re-exported (F401) because callers and tests read it from here.
-from .bypass_cookie import clear_bypass_cookie, set_bypass_cookie  # noqa: E402
+from .bypass_cookie import (  # noqa: E402
+    CONSOLE_BYPASS_MAX_AGE_S,
+    clear_bypass_cookie,
+    set_bypass_cookie,
+)
 from .console_as import ACCOUNT_MARKER_KEY, parse_as, pick_resident  # noqa: E402
 from .console_dest import CONSOLE_LOGIN_DEFAULT_DEST  # noqa: E402,F401
 from .console_dest import safe_dest as _safe_dest  # noqa: E402
@@ -363,5 +367,5 @@ class GAConsoleLoginView(HomeAssistantView):
         if sign_in_as == "resident":
             clear_bypass_cookie(response)
         else:
-            set_bypass_cookie(response)
+            set_bypass_cookie(response, CONSOLE_BYPASS_MAX_AGE_S)
         return response
