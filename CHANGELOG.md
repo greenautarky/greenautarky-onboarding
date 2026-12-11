@@ -1,3 +1,16 @@
+## 2.18.2
+
+- **The account step is no longer a dead end for the same address (Odoo #2287).**
+  Before: a resident whose first run was cut off (the account was created, the page never got the
+  answer) started the wizard again, typed the same address and another password, and got a plain
+  401 on every attempt; the "replace account" offer existed only for a DIFFERENT address.
+  After: the same address with another password gets the same offer (409 `account_exists`,
+  `replaceable`), and with `replace_account` the run's account is replaced. Same guard as before
+  (`_async_replaceable_run_account`): the browser proved the PIN in this run, the onboarding is not
+  completed, and the account is the one THIS run created. After completion, without the PIN proof,
+  or for any account the run did not create, it stays a refusal (401/403): this is not a way to take
+  over an existing resident's account. The existing wizard page already handles the offer. Server only.
+
 ## 2.18.1
 
 - **The fleet-manager "Admin" button now gets an admin past a pending onboarding.**
