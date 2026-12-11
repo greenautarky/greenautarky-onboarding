@@ -79,6 +79,7 @@ _SEEN_NONCES: dict[str, float] = {}
 # The destination validator lives in its own import-free module so it can be
 # tested without standing up Home Assistant - see console_dest.py. The default
 # is re-exported (F401) because callers and tests read it from here.
+from .bypass_cookie import clear_bypass_cookie, set_bypass_cookie  # noqa: E402
 from .console_as import ACCOUNT_MARKER_KEY, parse_as, pick_resident  # noqa: E402
 from .console_dest import CONSOLE_LOGIN_DEFAULT_DEST  # noqa: E402,F401
 from .console_dest import safe_dest as _safe_dest  # noqa: E402
@@ -354,4 +355,13 @@ class GAConsoleLoginView(HomeAssistantView):
             "console-login: signed in user %s as %s (refresh_token %s)",
             target_user.id, target_user.name, refresh_token.id,
         )
-        return web.Response(text=html, content_type="text/html")
+        response = web.Response(text=html, content_type="text/html")
+        # The server-side wizard redirect cannot see the localStorage marker
+        # above, only this cookie (same one `/admin` sets). Admin: set it;
+        # resident: delete it. Reached only after every check passed, so a
+        # refused login never touches it.
+        if sign_in_as == "resident":
+            clear_bypass_cookie(response)
+        else:
+            set_bypass_cookie(response)
+        return response

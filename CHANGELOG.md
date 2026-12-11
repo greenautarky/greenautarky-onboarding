@@ -1,3 +1,16 @@
+## 2.17.1
+
+- **The fleet-manager "Admin" button now gets an admin past a pending onboarding.**
+  Before: `/api/ga_remote_login` planted the tokens and a localStorage marker, then went to the
+  destination (e.g. `/config`). While the onboarding is pending, the server-side wizard redirect answers
+  every frontend path with a 302 to the setup wizard unless the request carries the `ga_bypass=1` cookie,
+  and it cannot see the localStorage marker. Only `/admin` set the cookie. Result: the admin landed in the
+  wizard. After: a successful ADMIN login sets the same cookie with the same attributes as `/admin`
+  (one shared helper, `bypass_cookie.py`); a "resident" login deletes it, so the test-user view stays what the
+  resident sees. A refused or failed login (bad signature, expired, replayed, malformed, refused resident)
+  never touches the cookie. The cookie still grants nothing by itself: it only lifts the redirect for the
+  frontend shell, API and websocket calls still need a Home Assistant token. Lifetime unchanged (1 h).
+
 ## 2.17.0
 
 The setup wizard no longer has an Ethernet step (Odoo #2262, BOSv1.6.2-rc2 gate finding F6). Owner decision 2026-12-04/08: Ethernet is OFF after provisioning and only the fleet-manager switches it on, per device (ga_manager option `ethernet.force_enabled`). The resident switch in Einstellungen is a separate 1.6.3 item (#2226).
