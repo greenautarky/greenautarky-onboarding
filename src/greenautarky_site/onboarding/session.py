@@ -91,15 +91,26 @@ def set_session_cookie(response: web.Response, sid: str) -> None:
     )
 
 
-def throttle(hass: HomeAssistant, name: str, *, limit: int, window_s: int) -> web.Response | None:
-    """Per-device sliding-window limiter. Counts the call; 429 once over."""
+def throttle(
+    hass: HomeAssistant, name: str, *, limit: int, window_s: int, lang: str = "de"
+) -> web.Response | None:
+    """Per-device sliding-window limiter. Counts the call; 429 once over.
+
+    The message is for the resident: in their language, with how long to wait.
+    """
+    from .messages import msg, wait_phrase
+
     hits = _bucket(hass, _THROTTLE_KEY).setdefault(name, [])
     now = time.time()
     hits[:] = [t for t in hits if now - t < window_s]
     if len(hits) >= limit:
         retry = int(window_s - (now - hits[0])) + 1
         return web.json_response(
-            {"code": "rate_limited", "message": "Too many attempts", "retry_after": retry},
+            {
+                "code": "rate_limited",
+                "message": msg("rate_limited", lang, wait=wait_phrase(retry, lang)),
+                "retry_after": retry,
+            },
             status=429,
             headers={"Retry-After": str(retry)},
         )

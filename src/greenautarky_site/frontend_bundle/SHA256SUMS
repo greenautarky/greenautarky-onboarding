@@ -1082,4 +1082,5 @@ dba78b782510f3d51a4915d2f0ecc6996a5504a1aa7836848b0bf8e5fae6ba99  ./frontend_lat
 8b4d8ed632845f2202bb104e69454be7404b4c76d67c5bc36f19740a2baa2bb3  ./frontend_latest/sort-filter-worker.35b58e19bc1dbdc4.js
 dba78b782510f3d51a4915d2f0ecc6996a5504a1aa7836848b0bf8e5fae6ba99  ./frontend_latest/sort-filter-worker.35b58e19bc1dbdc4.js.LICENSE.txt
 2cedc00b53e0de8b2caa080c54f1ad796110f433f5f03d7cbfeeeee3c742a297  ./ga-onboarding-redirect.js
-d8a9c9f4c7fda658acfd484042ecaa1af0b98e06e727f71ea17f528dfe501dec  ./greenautarky-setup.html
+3d219449323fdef058c44ed2c6a0f77e6ee5ee88ea5563e04cf27192bb973d07  ./ga-setup-guard.js
+e27ba42c256630f3aa6cb3219deac535d65fb2188f553320211beb02a99b8146  ./greenautarky-setup.html

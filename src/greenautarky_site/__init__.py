@@ -596,6 +596,13 @@ def _scan_frontend_bundle() -> list[StaticPathConfig] | None:
             str(bundle_dir / "greenautarky-setup.html"),
             True,
         ),
+        # The setup page's guard (resume, timeout, no-text-no-consent), loaded by
+        # the setup HTML before the compiled wizard. Odoo #2287.
+        StaticPathConfig(
+            f"{URL_BASE}/ga-setup-guard.js",
+            str(bundle_dir / "ga-setup-guard.js"),
+            True,
+        ),
         # The `/` → wizard redirect JS module (injected via add_extra_js_url).
         StaticPathConfig(
             REDIRECT_JS_URL,
