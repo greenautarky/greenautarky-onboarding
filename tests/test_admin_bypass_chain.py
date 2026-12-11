@@ -40,7 +40,7 @@ def restore_index_view():
         delattr(IndexView, "_ga_wizard_patched")
 
 
-async def _pending_instance(hass, hass_client_no_auth):
+async def _pending_instance(hass, hass_client_no_auth, extra_views=()):
     """Real http stack, the integration's REAL views, real IndexView + patch.
 
     `hass_frontend` (the compiled UI) is not installed in the test env, so the
@@ -61,6 +61,8 @@ async def _pending_instance(hass, hass_client_no_auth):
     hass.data[DOMAIN] = {"state": {"completed": False}}
     hass.http.register_view(GAAdminBypassView())
     hass.http.register_view(GAOnboardingStatusView())
+    for view in extra_views:  # must precede the first request: the router freezes
+        hass.http.register_view(view)
     client = await hass_client_no_auth()
     # Probe: materialises IndexView._route with the ORIGINAL handler.
     probe = await client.get("/", allow_redirects=False)
