@@ -14,7 +14,12 @@
  *  3. NO TEXT, NO CONSENT. A consent page that rendered no text is made inert and
  *     explains itself; the consent POSTs carry X-GA-Text-Shown (characters on the
  *     page) so the server can refuse a consent that nobody could read.
- *  4. PIN SESSION GONE. A refused step (403 pin_verification_required) sends the
+ *  4. STORAGE THAT REFUSES. Private mode or a full / blocked storage makes
+ *     localStorage throw; the compiled wizard writes its language there in its
+ *     first lifecycle step, so one exception left the whole page without text and
+ *     without buttons (reproduced). Writes that throw are swallowed; a storage that
+ *     cannot even be read is replaced by an in-memory one for this page.
+ *  5. PIN SESSION GONE. A refused step (403 pin_verification_required) sends the
  *     resident back to the PIN step instead of leaving a dead form.
  *
  * Fail loud: if the page is not shaped the way this script expects it, it says
@@ -103,7 +108,39 @@
   };
   const drop = (id) => { const el = document.getElementById(id); if (el) el.remove(); };
 
-  // ---- 3 + 4: fetch wrapper -------------------------------------------------
+  // ---- storage that refuses ---------------------------------------------------
+  const memoryStorage = () => {
+    const m = new Map();
+    return {
+      getItem: (k) => (m.has(String(k)) ? m.get(String(k)) : null),
+      setItem: (k, v) => { m.set(String(k), String(v)); },
+      removeItem: (k) => { m.delete(String(k)); },
+      clear: () => m.clear(),
+      key: (i) => Array.from(m.keys())[i] ?? null,
+      get length() { return m.size; },
+    };
+  };
+  for (const name of ["localStorage", "sessionStorage"]) {
+    try {
+      const st = window[name];
+      st.getItem("ga-guard-probe");
+      try {
+        st.setItem("ga-guard-probe", "1");
+        st.removeItem("ga-guard-probe");
+      } catch (e) {
+        warn(name + " refuses writes: writes are ignored on this page");
+        const orig = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (k, v) {
+          try { return orig.call(this, k, v); } catch (err) { /* ignored on purpose */ return undefined; }
+        };
+      }
+    } catch (e) {
+      warn(name + " is not readable: using memory for this page");
+      try { Object.defineProperty(window, name, { configurable: true, value: memoryStorage() }); } catch (err) { warn("cannot replace " + name); }
+    }
+  }
+
+  // ---- 3 + 5: fetch wrapper -------------------------------------------------
   const realFetch = window.fetch.bind(window);
   window.fetch = async (input, init) => {
     let url = "";

@@ -3,7 +3,9 @@
 // same address with a wrong / right password, browser back, a new browser context
 // (tab closed), slow or lost responses, Safari engine. Cases: c1 (create the
 // account, stop on the telemetry page), c2 (reload / wrong password / back),
-// c3 [fresh] (right password, reload), c5 dark|light, c6 <variant>, c7 <variant>.
+// c3 [fresh] (right password, reload), c5 dark|light, c6 <variant>, c7 <variant>
+// (ios, locale-fr, ls-fr, ls-deAT, quota, quota-late, nostore, wsslow, wsdead), c8 resume|wsdead
+// (the guard cases: resume, replace offer, no lock-out, dead websocket).
 // Run c1 first on a device whose wizard is reset; c2/c3 reuse c1's saved state.
 //   WALK_URL      base URL of the device (reachable from this machine)
 //   WALK_PIN_FILE file holding the 6-digit PIN (mode 600; never printed)
@@ -44,7 +46,7 @@ export async function shot(p, tag) {
 export async function status() { const r = await fetch(URL + '/api/greenautarky_site/status'); return r.json(); }
 export async function click(p, re) { const l = p.locator('ha-button, button, mwc-button').filter({ hasText: re }).first(); await l.waitFor({ timeout: 15000 }); await l.click(); }
 export async function toPin(p) { await p.goto(URL + '/greenautarky-setup.html', { waitUntil: 'networkidle' }); await shot(p, 'start'); await click(p, /einrichten/i); await p.locator('input').first().waitFor({ timeout: 15000 }); }
-export async function doPin(p) { await p.locator('input').first().click(); await p.keyboard.type(pin, { delay: 100 }); }
+export async function doPin(p) { await p.locator('ga-setup-pin input').first().focus(); await p.keyboard.type(pin, { delay: 100 }); }
 export async function doGdpr(p) { await p.locator('ga-setup-gdpr input[type="checkbox"]').first().check(); await click(p, /weiter/i); }
 export async function fillUser(p, pw, email = EMAIL) {
   const cu = p.locator('ga-setup-create-user');
