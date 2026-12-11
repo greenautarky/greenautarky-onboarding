@@ -854,8 +854,7 @@ class GAOnboardingCreateUserView(HomeAssistantView):
             # as an already-onboarded resident by typing their address — the
             # retry fix would have traded a dead end for a way in. The legitimate
             # case is someone re-submitting the form they just filled, so they
-            # have the password; a mismatch is a wrong password, not a dead end,
-            # and says so.
+            # have the password; a mismatch is a wrong password...
             try:
                 await provider.async_validate_login(username, password)
             except InvalidAuth:
@@ -864,11 +863,50 @@ class GAOnboardingCreateUserView(HomeAssistantView):
                     "match — refusing to adopt the account",
                     username, state,
                 )
-                return self.json_message(
-                    "An account with this address already exists on this "
-                    "device. Enter its password to continue.",
-                    status_code=401,
+                # ...and it must not be a dead end (Odoo #2287). The SAME address
+                # with another password is, in practice, a resident who started
+                # the wizard again after the first password was lost to a dropped
+                # page. If that address is THE account this very run created and
+                # this browser proved the PIN, the resident may replace it - the
+                # same rule, and the same guard, as a different address
+                # (_async_replaceable_run_account). Anything else - completed,
+                # no PIN proof from this browser, an account this run did not
+                # create - stays a plain 401: this is never a way to take over
+                # an existing resident's account.
+                run_state = _get_state(hass)
+                replaceable = (
+                    await _async_replaceable_run_account(hass, run_state, request)
+                    if existing_user is not None
+                    else None
                 )
+                if replaceable is None or replaceable.id != existing_user.id:
+                    return self.json_message(
+                        "An account with this address already exists on this "
+                        "device. Enter its password to continue.",
+                        status_code=401,
+                    )
+                if body.get("replace_account") is not True:
+                    return web.json_response(
+                        {
+                            "code": "account_exists",
+                            "hint": _mask_username(username),
+                            "replaceable": True,
+                            "message": (
+                                "An account was already created on this device "
+                                f"({_mask_username(username)}). Sign in with its "
+                                "password or replace it."
+                            ),
+                        },
+                        status=409,
+                    )
+                if err := throttle(hass, "replace", limit=3, window_s=600):
+                    return err
+                await _async_delete_run_account(hass, provider, run_state, replaceable)
+                # The old account is gone: create the new one below.
+                state, existing_user, credentials = await _async_account_state(
+                    hass, provider, username
+                )
+        if state != "absent":
             if state == "linked":
                 _LOGGER.info(
                     "onboarding: %s already exists and the password matched — "
