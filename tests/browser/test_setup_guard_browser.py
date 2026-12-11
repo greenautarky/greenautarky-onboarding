@@ -134,13 +134,18 @@ async def test_a_hung_request_becomes_a_german_message_with_a_retry_button():
     device.hang.add("create_user")
     async with playwright_async.async_playwright() as pw:
         browser, page = await _open(pw, device, clock=True)
-        await page.clock.run_for(2000)
-        await _wait_step(page, "ga-setup-create-user")
+        for _ in range(40):  # the resume is a timer plus a request: advance the clock in steps
+            await page.clock.run_for(500)
+            await page.wait_for_timeout(100)
+            if await _step(page) == "ga-setup-create-user":
+                break
+        assert await _step(page) == "ga-setup-create-user"
         cu = page.locator("ga-setup-create-user")
         await cu.locator("input:not([type=password]):not([type=checkbox])").first.fill("a@example.invalid")
         for i in await cu.locator("input[type=password]").all():
             await i.fill("Correct-horse-1")
         await cu.locator("ha-button, button").filter(has_text="Konto erstellen").first.click()
+        await page.wait_for_timeout(300)
         await page.clock.run_for(5000)
         assert await page.locator("#ga-guard-slow").count() == 0, "message shown too early"
         await page.clock.run_for(30000)
@@ -196,9 +201,7 @@ async def test_a_blank_consent_page_repairs_itself_when_the_text_comes_back():
         await _to_gdpr(page)
         await page.evaluate("() => { const p = document.querySelector('ha-panel-greenautarky-setup');"
                             " p.localize = () => ''; return p.updateComplete; }")
-        await page.wait_for_function(
-            "() => document.querySelector('ha-panel-greenautarky-setup').shadowRoot"
-            ".querySelector('ga-setup-gdpr').innerText !== undefined", timeout=3000)
+        await page.wait_for_selector("#ga-guard-notext", timeout=6000)  # the blank was noticed
         # _rebuildLocalize is intact here: the guard calls it and the text returns.
         await page.wait_for_function("() => !document.getElementById('ga-guard-notext')", timeout=8000)
         inert = await page.evaluate(
@@ -206,8 +209,10 @@ async def test_a_blank_consent_page_repairs_itself_when_the_text_comes_back():
             ".querySelector('ga-setup-gdpr').inert")
         assert not inert
         shown = await page.evaluate(
-            "() => document.querySelector('ha-panel-greenautarky-setup').shadowRoot"
-            ".querySelector('ga-setup-gdpr').shadowRoot.textContent.length")
+            "() => { let n = 0; const w = (x) => { if (x.nodeType === 3) n += x.textContent.trim().length;"
+            " else if (x.nodeType === 1 && !['STYLE', 'SCRIPT'].includes(x.tagName)) {"
+            " if (x.shadowRoot) w(x.shadowRoot); x.childNodes.forEach(w); } else if (x.nodeType === 11) x.childNodes.forEach(w); };"
+            " w(document.querySelector('ha-panel-greenautarky-setup').shadowRoot.querySelector('ga-setup-gdpr')); return n; }")
         assert shown > 200, f"the consent text did not come back ({shown} characters)"
         await browser.close()
 
@@ -242,4 +247,34 @@ async def test_a_refused_step_because_the_pin_session_ended_returns_to_the_pin_s
         await cu.locator("ha-button, button").filter(has_text="Konto erstellen").first.click()
         await _wait_step(page, "ga-setup-pin")
         assert "PIN-Bestätigung ist abgelaufen" in await page.locator("#ga-guard-pin").inner_text()
+        await browser.close()
+
+
+# ---- 5. storage that refuses (private mode, full or blocked storage) ----------------
+QUOTA = ("Storage.prototype.setItem = function () { "
+         "throw new DOMException('quota', 'QuotaExceededError'); };")
+NOSTORE = ("for (const k of ['localStorage', 'sessionStorage']) "
+           "Object.defineProperty(window, k, { get() { throw new DOMException('denied', 'SecurityError'); } });")
+
+
+@pytest.mark.parametrize("script", [QUOTA, NOSTORE], ids=["writes-throw", "unreadable"])
+async def test_a_storage_that_refuses_does_not_blank_the_wizard(script):
+    """Reproduced on the unguarded page: one exception in the wizard's first
+    lifecycle step (it writes the language) left no text and no buttons."""
+    device = Device()
+    async with playwright_async.async_playwright() as pw:
+        browser = await pw.chromium.launch()
+        context = await browser.new_context(viewport={"width": 390, "height": 844})
+        await context.add_init_script(script)
+        page = await context.new_page()
+        await page.route("**/*", device.route)
+        await page.goto(f"{ORIGIN}/greenautarky-setup.html")
+        await page.wait_for_selector("ga-setup-welcome", timeout=8000)
+        await page.wait_for_function(
+            "() => document.body.innerText.length > 0 || "
+            "document.querySelector('ha-panel-greenautarky-setup').shadowRoot"
+            ".querySelector('ga-setup-welcome').shadowRoot.textContent.includes('Willkommen')",
+            timeout=8000)
+        await page.locator("ga-setup-welcome ha-button").first.click()
+        await _wait_step(page, "ga-setup-pin")
         await browser.close()

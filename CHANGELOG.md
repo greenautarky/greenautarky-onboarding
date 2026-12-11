@@ -1,15 +1,12 @@
 ## 2.17.2
 
-- **The account step is no longer a dead end for the same address (Odoo #2287).**
-  Before: a resident whose first run was cut off (the account was created, the page never got the
-  answer) started the wizard again, typed the same address and another password, and got a plain
-  401 on every attempt; the "replace account" offer existed only for a DIFFERENT address.
-  After: the same address with another password gets the same offer (409 `account_exists`,
-  `replaceable`), and with `replace_account` the run's account is replaced. Same guard as before
-  (`_async_replaceable_run_account`): the browser proved the PIN in this run, the onboarding is not
-  completed, and the account is the one THIS run created. After completion, without the PIN proof,
-  or for any account the run did not create, it stays a refusal (401/403): this is not a way to take
-  over an existing resident's account. The existing wizard page already handles the offer. Server only.
+The resident's account step and the setup page no longer have dead ends (Odoo #2287). Seen on a device: account created, then an endless spinner, a consent page without text, a restart from the welcome page, and a 401 on the same address.
+
+- **Same address, another password** used to be a plain 401 on every try; the replace offer (409 `account_exists`) existed only for a different address. Now it is offered for the same address too, under the same guard (PIN proved by this browser in this run, onboarding not completed, the account is the one THIS run created). Completed onboarding, no PIN proof, or an account this run did not create: still refused. Not a way to take over a resident's account.
+- **No lock-out of the run's own account.** "Too many attempts" after five tries is gone for the PIN-verified resident typing the address of the account this run created. Everyone else keeps 5 tries / 10 min. Replacing is limited to 10 / 10 min.
+- **Resident-language messages.** The 401, the 400s, the 409 and "too many attempts" are German (English when the page language is English); the limit says how long to wait; a PIN session that ended answers with a German message and a code.
+- **New `ga-setup-guard.js`**, a plain script loaded by the setup page before the compiled wizard (no change to the compiled bytes): after a reload the wizard resumes at the first step still to do, from the server's state (PIN proved: skip welcome and PIN; account exists: land on the account step with a hint); a spinner longer than 30 s becomes a German message with "Erneut versuchen"; a consent page that rendered no text is made inert with a reload button; a refused step because the PIN session ended returns to the PIN step; storage that throws (private mode, full or blocked) no longer blanks the whole wizard (reproduced: the wizard writes its language to localStorage in its first lifecycle step and one exception left no text and no buttons).
+- **Consent text guard.** The guard sends `X-GA-Text-Shown` (characters on the page) with the privacy and telemetry POSTs; the server refuses a consent with fewer than 200 (409 `consent_text_not_shown`, nothing recorded). A page without the header (cached from before this version) is accepted and logged, so a running onboarding is not broken.
 
 ## 2.17.1
 
