@@ -1,3 +1,16 @@
+## 2.18.1
+
+- **The fleet-manager "Admin" button now gets an admin past a pending onboarding.**
+  Before: `/api/ga_remote_login` planted the tokens and a localStorage marker, then went to the
+  destination (e.g. `/config`). While the onboarding is pending, the server-side wizard redirect answers
+  every frontend path with a 302 to the setup wizard unless the request carries the `ga_bypass=1` cookie,
+  and it cannot see the localStorage marker. Only `/admin` set the cookie. Result: the admin landed in the
+  wizard. After: a successful ADMIN login sets the same cookie with the same attributes as `/admin`
+  (one shared helper, `bypass_cookie.py`); a "resident" login deletes it, so the test-user view stays what the
+  resident sees. A refused or failed login (bad signature, expired, replayed, malformed, refused resident)
+  never touches the cookie. The cookie still grants nothing by itself: it only lifts the redirect for the
+  frontend shell, API and websocket calls still need a Home Assistant token. Lifetime unchanged (1 h). Same change as 2.17.1 on the BOSv1.6.2 line.
+
 ## 2.18.0
 
 - **The resident can switch the Ethernet connection on and withdraw the consent again, in Settings (Odoo #2226).** Before: the wizard's Ethernet step was the only place the choice could be made, and it could only be recorded once; there was no way back. After: `GET/POST /api/greenautarky_site/ethernet_settings` (master or admin) serve the wizard's notice, same words, same version (a test compares them with the strings in the committed wizard bundle and pins the text to its version by hash), and record every change like the wizard does: `consents.ethernet` with `value`, `version`, `accepted_at`.
