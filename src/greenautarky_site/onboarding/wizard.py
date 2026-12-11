@@ -26,6 +26,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 
 from .. import dashboards
+from ..bypass_cookie import set_bypass_cookie
 from ..consent import async_record_consent, get_outdated_consents
 from ..console_as import ACCOUNT_MARKER_KEY, record_account
 from ..const import REQUIRED_FOR_COMPLETE, SITE_DEFAULT_LANGUAGE
@@ -408,15 +409,7 @@ class GAAdminBypassView(HomeAssistantView):
             status=302,
             headers={"location": f"/auth/authorize?{params}"},
         )
-        # Mirror IndexView's cookie shape (frontend/__init__.py:735-743).
-        response.set_cookie(
-            "ga_bypass",
-            "1",
-            max_age=3600,
-            httponly=True,
-            samesite="Lax",
-            path="/",
-        )
+        set_bypass_cookie(response)
         return response
 
 
