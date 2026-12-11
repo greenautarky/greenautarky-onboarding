@@ -9,7 +9,7 @@
   (one shared helper, `bypass_cookie.py`); a "resident" login deletes it, so the test-user view stays what the
   resident sees. A refused or failed login (bad signature, expired, replayed, malformed, refused resident)
   never touches the cookie. The cookie still grants nothing by itself: it only lifts the redirect for the
-  frontend shell, API and websocket calls still need a Home Assistant token. Lifetime unchanged (1 h). Same change as 2.17.1 on the BOSv1.6.2 line.
+  frontend shell, API and websocket calls still need a Home Assistant token. Lifetime: the console-login cookie lasts 12 h, the same as the browser's operator marker (a test pins the two together), so a reload after an hour does not fall back into the wizard; `/admin` stays at 1 h. Known behaviour: a direct login at `/auth/authorize` without `/admin` still ends in the wizard while onboarding is pending; `/admin` is the documented way in. Same change as 2.17.1 on the BOSv1.6.2 line.
 
 ## 2.18.0
 

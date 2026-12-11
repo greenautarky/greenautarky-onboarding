@@ -93,7 +93,7 @@ async def test_admin_login_sets_the_cookie_and_config_is_then_not_the_wizard(
     assert _bypass_set(resp), "admin login did not set ga_bypass"
     cookie = resp.cookies["ga_bypass"]
     assert cookie["httponly"] and cookie["path"] == "/"
-    assert cookie["samesite"].lower() == "lax" and cookie["max-age"] == "3600"
+    assert cookie["samesite"].lower() == "lax" and cookie["max-age"] == "43200"
     client.session.cookie_jar.clear()
 
     # The follow-up request carries exactly what the browser got.
@@ -111,7 +111,9 @@ async def test_the_admin_cookie_has_the_same_attributes_as_slash_admin(
     via_login = (
         await client.get("/api/ga_remote_login", params=_signed(), allow_redirects=False)
     ).cookies["ga_bypass"]
-    for attr in ("httponly", "path", "samesite", "max-age", "secure", "domain"):
+    # Only the lifetime differs: 12 h for the console login (= the JS marker).
+    assert via_admin["max-age"] == "3600" and via_login["max-age"] == "43200"
+    for attr in ("httponly", "path", "samesite", "secure", "domain"):
         assert via_login[attr] == via_admin[attr], attr
 
 
@@ -166,3 +168,23 @@ async def test_no_cookie_on_a_refused_login(
     client.session.cookie_jar.clear()
     root = await client.get("/config", allow_redirects=False)
     assert root.status == 302
+
+
+def test_cookie_lifetime_equals_the_js_operator_marker():
+    """The cookie must not expire before the browser marker does."""
+    import re
+    from pathlib import Path
+
+    from greenautarky_site.bypass_cookie import CONSOLE_BYPASS_MAX_AGE_S
+
+    js = (
+        Path(console_login.__file__).parent / "frontend_bundle" / "ga-onboarding-redirect.js"
+    ).read_text(encoding="utf-8")
+    m = re.search(
+        r"OPERATOR_SESSION_MS\s*=\s*(\d+)\s*\*\s*(\d+)\s*\*\s*(\d+)\s*\*\s*(\d+)", js
+    )
+    assert m, "OPERATOR_SESSION_MS not found in ga-onboarding-redirect.js"
+    ms = 1
+    for g in m.groups():
+        ms *= int(g)
+    assert ms == CONSOLE_BYPASS_MAX_AGE_S * 1000
