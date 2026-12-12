@@ -31,6 +31,9 @@ _DE = {
         "sich mit dieser Adresse an; ein zweites Konto wird nicht angelegt."
     ),
     "pin_required": "Bitte geben Sie zuerst die PIN von Ihrem Geräteaufkleber ein.",
+    "step_timeout": (
+        "Das hat zu lange gedauert. Bitte versuchen Sie es in einem Moment erneut."
+    ),
     "text_not_shown": (
         "Der Text zu dieser Einwilligung wurde nicht angezeigt. Bitte laden Sie "
         "die Seite neu und lesen Sie ihn, bevor Sie zustimmen."
@@ -53,6 +56,7 @@ _EN = {
         "that address; a second account is not created."
     ),
     "pin_required": "Please enter the PIN from your device label first.",
+    "step_timeout": "That took too long. Please try again in a moment.",
     "text_not_shown": (
         "The text for this consent was not shown. Please reload the page and "
         "read it before you agree."
