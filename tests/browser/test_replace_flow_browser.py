@@ -1,4 +1,5 @@
-import playwright.async_api as playwright_async
+import os
+
 import pytest
 
 from .test_setup_guard_browser import (  # noqa: F401
@@ -8,6 +9,13 @@ from .test_setup_guard_browser import (  # noqa: F401
     _step,
     _wait_step,
 )
+
+if os.environ.get("GA_REQUIRE_BROWSER"):
+    import playwright.async_api as playwright_async
+else:
+    playwright_async = pytest.importorskip(
+        "playwright.async_api", reason="playwright not installed"
+    )
 
 pytestmark = [pytest.mark.browser, pytest.mark.asyncio]
 
