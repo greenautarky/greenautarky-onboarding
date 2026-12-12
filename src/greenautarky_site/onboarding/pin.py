@@ -123,7 +123,8 @@ def _check_pin_verified(hass: HomeAssistant, request: web.Request) -> web.Respon
     # (back to the PIN step) - never a bare English line.
     from .messages import lang_of, msg
 
-    lang = lang_of((getattr(request, "headers", None) or {}).get("Accept-Language", ""))
+    hdr = getattr(request, "headers", None) or {}
+    lang = lang_of(hdr.get("X-GA-Lang") or hdr.get("Accept-Language", ""))  # the PAGE language first
     return web.json_response(
         {
             "error": "PIN verification required",
