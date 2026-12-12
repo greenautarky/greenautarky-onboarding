@@ -452,25 +452,39 @@ def _is_untouched_default(area, names: dict[str, str]) -> bool:
     return area.icon in (None, icon)
 
 
-def _wizard_started_at(state: dict[str, Any]) -> datetime | None:
-    """When the resident began the GA wizard: the earliest recorded consent.
+#: "No resident exists yet": the sweep needs no time anchor then.
+_NO_RESIDENT = object()
 
-    The time anchor of the sweep. HA's onboarding store holds no timestamps, the
-    owner's refresh tokens are pruned, and the area registry's earliest entry is
-    only as old as its first room - none of them says when the defaults were made.
-    What IS reliable is the other side of the boundary: the resident has no
-    account before the wizard (and cannot create a room), so every area created
-    BEFORE their first consent was made at provisioning or by GA's own seed, never
-    by them; a reset clears the consents, so the next resident gets a new anchor.
-    Unknown (no consent recorded) -> None -> nothing is swept.
+
+def _wizard_started_at(state: Any) -> Any:
+    """The sweep's time anchor: ``_NO_RESIDENT``, a datetime, or None (unknown).
+
+    * No consent recorded AND the wizard not completed: no resident exists, so
+      there cannot be a resident's room, and the installer's rooms - which arrive
+      before the wizard - sweep the leftover defaults as they always did
+      (``_NO_RESIDENT``: no time limit, every other check still applies).
+    * A consent is recorded: the earliest one is when the resident began; only
+      areas created BEFORE it can be provisioning-era (the resident has no
+      account, and cannot create a room, earlier; a reset clears the consents,
+      so the next resident gets a new anchor).
+    * Anything else - the store is not what we expect, consents unreadable,
+      "completed" with no consent on record - is unknown: None, nothing is swept.
+    HA's onboarding store has no timestamps and the owner's refresh tokens are
+    pruned, so neither could serve as an anchor.
     """
-    stamps: list[datetime] = []
+    if not isinstance(state, dict):
+        return None
     consents = state.get("consents")
-    for rec in (consents.values() if isinstance(consents, dict) else ()):
+    if consents is None or consents == {}:
+        return None if state.get("completed") else _NO_RESIDENT
+    if not isinstance(consents, dict):
+        return None
+    stamps: list[datetime] = []
+    for rec in consents.values():
         try:
             stamps.append(datetime.fromisoformat(str(rec["accepted_at"])))
         except (KeyError, TypeError, ValueError):
-            continue
+            return None  # a consent we cannot date: do not guess
     return min(stamps) if stamps else None
 
 
@@ -489,7 +503,7 @@ async def _safe_sweep(hass: HomeAssistant, claimed: set[str], state: dict[str, A
 
 
 async def _sweep_unclaimed(
-    hass: HomeAssistant, claimed: set[str], wizard_started: datetime | None = None
+    hass: HomeAssistant, claimed: set[str], wizard_started: Any = None
 ) -> list[str]:
     """Delete the leftovers of Home Assistant's onboarding - FIRST SYNC ONLY.
 
@@ -513,8 +527,8 @@ async def _sweep_unclaimed(
     other - a single "Kitchen" a resident typed in later has no such sibling),
     and only while empty (no device, no entity). Everything else stays, also on a
     first sync. If HA's defaults cannot be read, or the wizard start is unknown
-    (the time anchor, see ``_wizard_started_at``: an area counts only if it was
-    created BEFORE the resident began the wizard), nothing is recognised and
+    (the time anchor, see ``_wizard_started_at``: before any resident exists no
+    limit; once a consent is recorded an area counts only if it was created BEFORE it), nothing is recognised and
     nothing is deleted. GA's own German seed qualifies the same way: it is made at
     the boot of a fresh or wiped site, before any wizard. A batch of default-named
     rooms made by an installer before the hand-over looks the same and is swept:
@@ -528,7 +542,7 @@ async def _sweep_unclaimed(
     The same holds after a reflash, which is why the recovery path cleans up too.
     """
     if wizard_started is None:
-        _LOGGER.info("rooms-sync: no wizard start recorded - nothing can be proven, sweeping nothing")
+        _LOGGER.info("rooms-sync: the wizard state is unknown - nothing can be proven, sweeping nothing")
         return []
     names = await _default_area_names(hass)
     if not names:
@@ -538,7 +552,8 @@ async def _sweep_unclaimed(
     ent_reg = er.async_get(hass)
     recognised = [
         a for a in area_reg.async_list_areas()
-        if _is_untouched_default(a, names) and a.created_at < wizard_started
+        if _is_untouched_default(a, names)
+        and (wizard_started is _NO_RESIDENT or a.created_at < wizard_started)
     ]
     swept: list[str] = []
     for area in recognised:

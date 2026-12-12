@@ -19,11 +19,48 @@ def _mk(hass, names, icon=None):
 
 
 # ---- the time anchor -------------------------------------------------------------
-async def test_perfect_defaults_are_not_swept_when_the_wizard_start_is_unknown(hass):
-    _seed(hass)                         # no consent recorded: nothing can be proven
+async def test_a_fresh_device_sweeps_the_ha_defaults_on_the_first_sync_before_the_wizard(hass):
+    """The normal path: the installer's rooms arrive BEFORE the resident's wizard.
+
+    No consent, wizard not completed: no resident exists, so no room can be
+    theirs and the untouched defaults go, as the sweep always did.
+    """
+    _seed(hass)                          # {"completed": False}, no consent
     _ha_onboarding_defaults(hass)
     resp = await _post(hass, ONE_ROOM)
-    assert _body(resp)["swept"] == 0 and {"Living Room", "Kitchen", "Bedroom"} <= _names(hass)
+    assert _body(resp)["swept"] == 3 and _names(hass) == {"Bad"}
+
+
+async def test_a_fresh_device_still_keeps_everything_that_is_not_an_untouched_default(hass):
+    _seed(hass)
+    reg = ar.async_get(hass)
+    reg.async_create("Hobbyraum")                       # not a default name
+    reg.async_create("Küche", icon="mdi:home")          # default name, foreign icon
+    reg.async_create("Wohnzimmer")                      # default name but no sibling here
+    await _post(hass, ONE_ROOM)
+    assert {"Hobbyraum", "Küche", "Wohnzimmer"} <= _names(hass)
+
+
+async def test_unknown_wizard_state_sweeps_nothing(hass):
+    """Completed with no consent on record, or consents we cannot read: inconsistent."""
+    for bad in ({"completed": True}, {"completed": False, "consents": "garbage"},
+                {"completed": False, "consents": {"gdpr": {"version": 1}}},
+                {"completed": False, "consents": {"gdpr": {"accepted_at": "not-a-date"}}}):
+        for area in list(ar.async_get(hass).async_list_areas()):
+            ar.async_get(hass).async_delete(area.id)
+        st = _seed(hass)
+        st.update(bad)
+        rooms_sync_state = st.pop(rooms_sync.STATE_KEY, None)  # first sync every time
+        assert rooms_sync_state is None
+        _ha_onboarding_defaults(hass)
+        resp = await _post(hass, ONE_ROOM)
+        assert _body(resp)["swept"] == 0, bad
+        assert {"Living Room", "Kitchen", "Bedroom"} <= _names(hass), bad
+
+
+def test_an_unreadable_store_is_an_unknown_state():
+    for bad in (None, [], "x", 3):
+        assert rooms_sync._wizard_started_at(bad) is None
 
 
 async def test_default_named_rooms_made_after_the_wizard_began_stay(hass):
