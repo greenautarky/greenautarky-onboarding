@@ -465,11 +465,15 @@ TEXT_SHOWN_HEADER = "X-GA-Text-Shown"
 
 
 def _check_consent_text_shown(request: web.Request, what: str) -> web.Response | None:
-    """Refuse a consent that was given on a page that showed no text (Odoo #2287).
+    """Refuse a consent POST from a page that says it showed no text (Odoo #2287).
 
     The setup page's guard sends ``X-GA-Text-Shown: <characters rendered>`` with
-    the consent POSTs. A blank page (a localisation that came up empty) would
-    otherwise record a consent nobody could read. Present and too small: refuse
+    the privacy POST (and with ``/telemetry``, which the compiled wizard does NOT
+    use: it stores the telemetry decision over the websocket, where this check
+    cannot run - there the guard's inert page is the protection). The header is a
+    CLAIM OF THE PAGE: protection against a blank page in a normal browser, not
+    proof of consent - any client can send any number. A versioned text hash is a
+    later step (Odoo #2287 follow-up). Present and too small: refuse
     with 409 and record nothing. ABSENT: a page cached from before this version
     cannot send it, and must not break an onboarding that is already running -
     accepted, and logged so the gap is visible.
@@ -723,6 +727,21 @@ class GAOnboardingEthernetView(HomeAssistantView):
         return self.json({"status": "ok", "ethernet": "managed_by_fleet_manager"})
 
 
+_WIZARD_LOCK_KEY = "greenautarky_site_wizard_lock"
+
+
+def _wizard_lock(hass: HomeAssistant) -> asyncio.Lock:
+    """ONE lock for the steps that decide who the resident is (Odoo #2287).
+
+    ``complete``, ``create_user`` and the replacement inside it must not
+    interleave: a ``complete`` that lands while a replacement is awaiting its
+    deletes used to hand out a new account and an auth_code AFTER completion,
+    and two taps on "replace" raced into a KeyError. The gates are checked
+    again once the lock is held (they run inside the locked body).
+    """
+    return hass.data.setdefault(_WIZARD_LOCK_KEY, asyncio.Lock())
+
+
 class GAOnboardingCompleteView(HomeAssistantView):
     """Mark onboarding as complete."""
 
@@ -732,6 +751,10 @@ class GAOnboardingCompleteView(HomeAssistantView):
 
     async def post(self, request: web.Request) -> web.Response:
         """Complete the GA onboarding."""
+        async with _wizard_lock(request.app["hass"]):
+            return await self._post_locked(request)
+
+    async def _post_locked(self, request: web.Request) -> web.Response:
         hass: HomeAssistant = request.app["hass"]
         if err := _check_not_completed(hass):
             return err
@@ -785,6 +808,10 @@ class GAOnboardingCreateUserView(HomeAssistantView):
 
     async def post(self, request: web.Request) -> web.Response:
         """Create a new user and return auth_code for frontend auth."""
+        async with _wizard_lock(request.app["hass"]):
+            return await self._post_locked(request)
+
+    async def _post_locked(self, request: web.Request) -> web.Response:
         hass: HomeAssistant = request.app["hass"]
         if err := _check_not_completed(hass):
             return err
@@ -863,6 +890,8 @@ class GAOnboardingCreateUserView(HomeAssistantView):
                     # Explicit request from a PIN-verified run (see
                     # _async_replaceable_run_account): the old account goes.
                     await _async_delete_run_account(hass, provider, run_state, replaceable)
+                    if err := _check_not_completed(hass):  # belt and braces next to the lock
+                        return err
                     hint = None
             if hint is not None:
                 _LOGGER.warning(
@@ -944,6 +973,8 @@ class GAOnboardingCreateUserView(HomeAssistantView):
                 if err := throttle(hass, "replace", limit=10, window_s=600, lang=lang):
                     return err
                 await _async_delete_run_account(hass, provider, run_state, replaceable)
+                if err := _check_not_completed(hass):  # belt and braces next to the lock
+                    return err
                 # The old account is gone: create the new one below.
                 state, existing_user, credentials = await _async_account_state(
                     hass, provider, username

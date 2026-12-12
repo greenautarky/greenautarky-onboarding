@@ -12,8 +12,11 @@
  *  2. TIMEOUT. A spinner for more than 30 s turns into a message in the resident's
  *     language and a retry button (a reload, which resumes at the right step).
  *  3. NO TEXT, NO CONSENT. A consent page that rendered no text is made inert and
- *     explains itself; the consent POSTs carry X-GA-Text-Shown (characters on the
- *     page) so the server can refuse a consent that nobody could read.
+ *     explains itself - this is the protection for BOTH consent pages (the
+ *     telemetry decision is stored over the websocket, which cannot be checked on
+ *     the server). The privacy POST also carries X-GA-Text-Shown (characters on the
+ *     page): a claim of the page, protection against a blank page in a normal
+ *     browser, not proof of consent.
  *  4. STORAGE THAT REFUSES. Private mode or a full / blocked storage makes
  *     localStorage throw; the compiled wizard writes its language there in its
  *     first lifecycle step, so one exception left the whole page without text and
@@ -151,13 +154,13 @@
     } catch (e) { /* leave as is */ }
     const path = url.indexOf(API) >= 0 ? url.slice(url.indexOf(API) + API.length).split("?")[0] : null;
     let args = [input, init];
-    if (path !== null && method === "POST" && (path === "gdpr" || path === "telemetry")) {
+    if (path !== null) {
       try {
-        const n = String(textLen(stepEl()));
         const h = new Headers((init && init.headers) || (input instanceof Request ? input.headers : undefined));
-        h.set("X-GA-Text-Shown", n);
+        h.set("X-GA-Lang", lang()); // the page language, for the server's messages
+        if (method === "POST" && (path === "gdpr" || path === "telemetry")) h.set("X-GA-Text-Shown", String(textLen(stepEl())));
         args = input instanceof Request && !init ? [new Request(input, { headers: h })] : [input, { ...(init || {}), headers: h }];
-      } catch (e) { warn("could not add X-GA-Text-Shown: " + e); }
+      } catch (e) { warn("could not add the X-GA headers: " + e); }
     }
     const resp = await realFetch(...args);
     if (path !== null && method === "POST" && resp.status === 403) {
