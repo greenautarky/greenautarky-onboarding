@@ -77,6 +77,7 @@ from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import label_registry as lr
+from homeassistant.util import slugify
 
 from .store import _get_state, _get_store
 
@@ -384,37 +385,116 @@ def _ensure_kind_label(hass: HomeAssistant, kind: str) -> str | None:
     return label.label_id
 
 
-def _sweep_unclaimed(hass: HomeAssistant, claimed: set[str]) -> list[str]:
-    """Delete areas nobody is using — FIRST SYNC ONLY. Returns what went.
+#: Areas created by HA's onboarding in one loop are created within milliseconds of
+#: each other. Recognised defaults must have at least one sibling this close.
+_DEFAULT_AREA_CLUSTER_S = 10
 
-    Home Assistant's own onboarding creates Living Room / Kitchen / Bedroom
-    when the owner account is made (``components/onboarding/views.py``), and
-    that cannot be switched off. Under ref-only matching they are never
-    adopted, so without this they linger forever as empty English rooms in a
-    German product.
 
-    Three properties make this safe, and it is NOT ``replace``:
+async def _default_area_names(hass: HomeAssistant) -> dict[str, str]:
+    """``{casefolded default name: default icon}`` of HA's onboarding areas.
 
-    * it runs only on the first sync, when the ref map is still empty — at that
-      moment no resident exists, so nothing empty can be theirs. That same
-      condition is why ``claimed`` may hold only what THIS run took: when the
-      sweep runs, the ref map is empty, so there is nothing else it could have
-      held. A later sync never reaches here at all
-      (``test_a_later_sync_does_not_sweep_a_room_the_resident_created``);
-    * it only ever touches areas holding no device and no entity;
-    * it runs AFTER the new rooms exist, so the registry is never empty and
-      ``site_defaults`` cannot re-seed into the gap.
-
-    The same conditions hold after a reflash, which is why the recovery path
-    cleans up too.
+    Read from Home Assistant's own onboarding (its ``DEFAULT_AREAS`` and its
+    translations, in the configured language plus English and German), never
+    restated here. Empty when HA does not give them to us: then nothing is
+    recognisable and the sweep does nothing (said loudly).
     """
+    try:
+        from homeassistant.components.onboarding.const import DEFAULT_AREAS
+        from homeassistant.components.onboarding.const import DOMAIN as OB
+        from homeassistant.helpers.translation import async_get_translations
+    except ImportError:  # pragma: no cover - a Core without that module
+        _LOGGER.warning("rooms-sync: cannot read HA's default areas - the sweep does nothing")
+        return {}
+    names: dict[str, str] = {}
+    for lang in dict.fromkeys((hass.config.language, "en", "de")):
+        try:
+            tr = await async_get_translations(hass, lang, "area", {OB})
+        except Exception:
+            continue
+        for area in DEFAULT_AREAS:
+            name = tr.get(f"component.{OB}.area.{area.key}")
+            if name:
+                names[name.casefold()] = area.icon
+    return names
+
+
+def _is_untouched_default(area, names: dict[str, str]) -> bool:
+    """HA onboarding's own area, never touched since: by its fingerprints.
+
+    * the NAME is one of the onboarding's default names (a renamed default is the
+      resident's now);
+    * the ID is the one HA derives from that name (a rename keeps the old id and
+      so no longer matches);
+    * ``modified_at`` is ``created_at`` within 2 s (nobody edited it), and the icon is
+      the onboarding's own or none.
+    """
+    icon = names.get(area.name.casefold())
+    if icon is None:
+        return False
+    slug = slugify(area.name)
+    if area.id != slug and not re.fullmatch(re.escape(slug) + r"_\d+", area.id):
+        return False
+    # HA stamps the two fields with separate clock reads, so a fresh area differs
+    # by microseconds; a real edit comes later.
+    if (area.modified_at - area.created_at).total_seconds() > 2:
+        return False
+    if area.aliases or area.labels or area.floor_id or area.picture:
+        return False  # somebody dressed it up: it is theirs
+    if area.humidity_entity_id or area.temperature_entity_id:
+        return False
+    return area.icon in (None, icon)
+
+
+async def _sweep_unclaimed(hass: HomeAssistant, claimed: set[str]) -> list[str]:
+    """Delete the leftovers of Home Assistant's onboarding - FIRST SYNC ONLY.
+
+    WHAT IT WAS FOR. Home Assistant's own onboarding creates Living Room /
+    Kitchen / Bedroom when the owner account is made
+    (``components/onboarding/views.py``), and that cannot be switched off. Under
+    ref-only matching they are never adopted, so without this they linger
+    forever as empty English rooms in a German product (measured on a reflashed
+    bench device, 2026-08-25: three areas, ids = the English slugs, created in the
+    same second).
+
+    WHAT IT USED TO GET WRONG (Odoo #1040). It deleted EVERY empty area the
+    payload did not claim, on the reasoning that on a first sync "no resident
+    exists yet". A resident can create rooms before the device gets its first
+    GA sync (a one-room delta, a late sync), and those empty rooms were deleted.
+
+    WHAT IT DOES NOW. It deletes only areas that are provably not the
+    resident's: HA's onboarding defaults, recognised by their fingerprints
+    (``_is_untouched_default``) and by being one of a group created together
+    (at least two recognised areas within ``_DEFAULT_AREA_CLUSTER_S`` of each
+    other - a single "Kitchen" a resident typed in later has no such sibling),
+    and only while empty (no device, no entity). Everything else stays, also on a
+    first sync. If HA's defaults cannot be read, nothing is recognised and
+    nothing is deleted. Rooms GA created earlier are not recorded anywhere before
+    the first sync (the ref map is empty by definition), so there is nothing
+    reliable to sweep there; a later sync never sweeps
+    (``test_a_later_sync_does_not_sweep_a_room_the_resident_created``).
+
+    It is NOT ``replace``, and it still runs AFTER the new rooms exist, so the
+    registry is never empty and ``site_defaults`` cannot re-seed into the gap.
+    The same holds after a reflash, which is why the recovery path cleans up too.
+    """
+    names = await _default_area_names(hass)
+    if not names:
+        return []
     area_reg = ar.async_get(hass)
     dev_reg = dr.async_get(hass)
     ent_reg = er.async_get(hass)
+    recognised = [a for a in area_reg.async_list_areas() if _is_untouched_default(a, names)]
     swept: list[str] = []
-    for area in list(area_reg.async_list_areas()):
+    for area in recognised:
         if area.id in claimed:
             continue
+        siblings = [
+            o for o in recognised
+            if o.id != area.id
+            and abs((o.created_at - area.created_at).total_seconds()) <= _DEFAULT_AREA_CLUSTER_S
+        ]
+        if not siblings:
+            continue  # a lone default-named area is the resident's until proven otherwise
         if dr.async_entries_for_area(dev_reg, area.id):
             continue
         if er.async_entries_for_area(ent_reg, area.id):
@@ -422,7 +502,7 @@ def _sweep_unclaimed(hass: HomeAssistant, claimed: set[str]) -> list[str]:
         area_reg.async_delete(area.id)
         swept.append(area.id)
     if swept:
-        _LOGGER.info("rooms-sync: swept %d unclaimed empty area(s): %s",
+        _LOGGER.info("rooms-sync: swept %d leftover default area(s): %s",
                      len(swept), ", ".join(swept))
     return swept
 
@@ -746,7 +826,7 @@ class GARoomsSyncView(HomeAssistantView):
         # claimed can look unclaimed. Deleting on that picture is exactly the
         # mistake the sweep's three safety properties exist to prevent, so a
         # batch with any failure in it sweeps nothing.
-        swept = _sweep_unclaimed(hass, claimed) if first_sync and not failures else []
+        swept = await _sweep_unclaimed(hass, claimed) if first_sync and not failures else []
 
         state[STATE_KEY] = installed
         await _get_store(hass).async_save(state)
