@@ -16,6 +16,7 @@ from test_rooms_sync import (  # noqa: F401  (fixtures by name)
     _add_zigbee_device,
     _body,
     _post,
+    _resident_began_the_wizard,
     _seed,
     config_entry,
 )
@@ -37,32 +38,36 @@ def _names(hass):
 
 async def test_a_residents_empty_room_survives_the_first_sync(hass):
     """The reviewer's case."""
-    _seed(hass)
+    st = _seed(hass)
     ar.async_get(hass).async_create("Hobbyraum")
+    _resident_began_the_wizard(st, minutes_from_now=-1)   # made AFTER the wizard began
     resp = await _post(hass, ONE_ROOM)
     assert "Hobbyraum" in _names(hass), f"swept={resp.body}"
 
 
 async def test_untouched_ha_defaults_are_still_swept_next_to_the_residents_room(hass):
     """The purpose it was written for is still served."""
-    _seed(hass)
+    st = _seed(hass)
     _ha_onboarding_defaults(hass)
     ar.async_get(hass).async_create("Hobbyraum")
+    _resident_began_the_wizard(st)
     resp = await _post(hass, ONE_ROOM)
     assert _body(resp)["swept"] == 3
     assert _names(hass) == {"Bad", "Hobbyraum"}
 
 
 async def test_german_onboarding_defaults_are_swept_too(hass):
-    _seed(hass)
+    st = _seed(hass)
     _ha_onboarding_defaults(hass, ("Wohnzimmer", "Küche", "Schlafzimmer"))
+    _resident_began_the_wizard(st)
     resp = await _post(hass, ONE_ROOM)
     assert _body(resp)["swept"] == 3 and _names(hass) == {"Bad"}
 
 
 async def test_a_renamed_default_stays(hass):
-    _seed(hass)
+    st = _seed(hass)
     living, _kitchen, _bedroom = _ha_onboarding_defaults(hass)
+    _resident_began_the_wizard(st)
     ar.async_get(hass).async_update(living.id, name="Hobbyecke")
     resp = await _post(hass, ONE_ROOM)
     assert "Hobbyecke" in _names(hass) and _body(resp)["swept"] == 2
@@ -70,16 +75,18 @@ async def test_a_renamed_default_stays(hass):
 
 async def test_an_edited_default_stays(hass):
     """Same name, but somebody touched it (a label, an alias, a floor)."""
-    _seed(hass)
+    st = _seed(hass)
     _living, kitchen, _bedroom = _ha_onboarding_defaults(hass)
+    _resident_began_the_wizard(st)
     ar.async_get(hass).async_update(kitchen.id, aliases={"Kochnische"})
     await _post(hass, ONE_ROOM)
     assert "Kitchen" in _names(hass)
 
 
 async def test_a_default_with_a_device_stays(hass, config_entry):  # noqa: F811
-    _seed(hass)
+    st = _seed(hass)
     _living, kitchen, _bedroom = _ha_onboarding_defaults(hass)
+    _resident_began_the_wizard(st)
     dev = _add_zigbee_device(hass, "00158d000abcd001")
     dr.async_get(hass).async_update_device(dev.id, area_id=kitchen.id)
     resp = await _post(hass, ONE_ROOM)
@@ -88,7 +95,8 @@ async def test_a_default_with_a_device_stays(hass, config_entry):  # noqa: F811
 
 async def test_a_default_named_room_the_resident_made_later_stays(hass):
     """Same name, id and no edits as a default - but created at another time, so no sibling."""
-    _seed(hass)
+    st = _seed(hass)
+    _resident_began_the_wizard(st)
     mine = ar.async_get(hass).async_create("Kitchen")  # no icon: typed in by hand
     ar.async_get(hass).async_create("Bedroom")
     # make the two far apart in time: they are not one onboarding loop
@@ -104,8 +112,9 @@ async def test_a_default_named_room_the_resident_made_later_stays(hass):
 
 
 async def test_a_lone_default_named_area_stays(hass):
-    _seed(hass)
+    st = _seed(hass)
     ar.async_get(hass).async_create("Kitchen", icon="mdi:stove")
+    _resident_began_the_wizard(st)
     await _post(hass, ONE_ROOM)
     assert "Kitchen" in _names(hass)
 
@@ -117,8 +126,9 @@ async def test_nothing_is_swept_when_ha_gives_no_default_names(hass, monkeypatch
         return {}
 
     monkeypatch.setattr(rooms_sync, "_default_area_names", none)
-    _seed(hass)
+    st = _seed(hass)
     _ha_onboarding_defaults(hass)
+    _resident_began_the_wizard(st)
     resp = await _post(hass, ONE_ROOM)
     assert _body(resp)["swept"] == 0 and {"Living Room", "Kitchen", "Bedroom"} <= _names(hass)
 

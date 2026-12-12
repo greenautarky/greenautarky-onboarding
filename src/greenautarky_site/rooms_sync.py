@@ -68,6 +68,7 @@ from __future__ import annotations
 
 import logging
 import re
+from datetime import datetime
 from typing import Any
 
 from aiohttp import web
@@ -412,9 +413,15 @@ async def _default_area_names(hass: HomeAssistant) -> dict[str, str]:
         except Exception:
             continue
         for area in DEFAULT_AREAS:
-            name = tr.get(f"component.{OB}.area.{area.key}")
+            # 2025.11 ships plain strings, 2026.2 DefaultArea(key, icon); anything
+            # else is not understood and recognises nothing.
+            key = getattr(area, "key", None)
+            icon = getattr(area, "icon", None)
+            if not isinstance(key, str) or not isinstance(icon, str):
+                continue
+            name = tr.get(f"component.{OB}.area.{key}")
             if name:
-                names[name.casefold()] = area.icon
+                names[name.casefold()] = icon
     return names
 
 
@@ -445,7 +452,45 @@ def _is_untouched_default(area, names: dict[str, str]) -> bool:
     return area.icon in (None, icon)
 
 
-async def _sweep_unclaimed(hass: HomeAssistant, claimed: set[str]) -> list[str]:
+def _wizard_started_at(state: dict[str, Any]) -> datetime | None:
+    """When the resident began the GA wizard: the earliest recorded consent.
+
+    The time anchor of the sweep. HA's onboarding store holds no timestamps, the
+    owner's refresh tokens are pruned, and the area registry's earliest entry is
+    only as old as its first room - none of them says when the defaults were made.
+    What IS reliable is the other side of the boundary: the resident has no
+    account before the wizard (and cannot create a room), so every area created
+    BEFORE their first consent was made at provisioning or by GA's own seed, never
+    by them; a reset clears the consents, so the next resident gets a new anchor.
+    Unknown (no consent recorded) -> None -> nothing is swept.
+    """
+    stamps: list[datetime] = []
+    consents = state.get("consents")
+    for rec in (consents.values() if isinstance(consents, dict) else ()):
+        try:
+            stamps.append(datetime.fromisoformat(str(rec["accepted_at"])))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return min(stamps) if stamps else None
+
+
+async def _safe_sweep(hass: HomeAssistant, claimed: set[str], state: dict[str, Any]) -> list[str]:
+    """The sweep is housekeeping: whatever goes wrong in it, the sync still succeeds.
+
+    Any exception means "swept nothing so far, log a warning"; the caller then
+    saves the ref map and answers as usual (a 500 here lost the ref map and made
+    the next sync a first sync again).
+    """
+    try:
+        return await _sweep_unclaimed(hass, claimed, _wizard_started_at(state))
+    except Exception as exc:
+        _LOGGER.warning("rooms-sync: the first-sync sweep failed and was skipped: %s", exc, exc_info=True)
+        return []
+
+
+async def _sweep_unclaimed(
+    hass: HomeAssistant, claimed: set[str], wizard_started: datetime | None = None
+) -> list[str]:
     """Delete the leftovers of Home Assistant's onboarding - FIRST SYNC ONLY.
 
     WHAT IT WAS FOR. Home Assistant's own onboarding creates Living Room /
@@ -467,8 +512,13 @@ async def _sweep_unclaimed(hass: HomeAssistant, claimed: set[str]) -> list[str]:
     (at least two recognised areas within ``_DEFAULT_AREA_CLUSTER_S`` of each
     other - a single "Kitchen" a resident typed in later has no such sibling),
     and only while empty (no device, no entity). Everything else stays, also on a
-    first sync. If HA's defaults cannot be read, nothing is recognised and
-    nothing is deleted. Rooms GA created earlier are not recorded anywhere before
+    first sync. If HA's defaults cannot be read, or the wizard start is unknown
+    (the time anchor, see ``_wizard_started_at``: an area counts only if it was
+    created BEFORE the resident began the wizard), nothing is recognised and
+    nothing is deleted. GA's own German seed qualifies the same way: it is made at
+    the boot of a fresh or wiped site, before any wizard. A batch of default-named
+    rooms made by an installer before the hand-over looks the same and is swept:
+    a documented limit. Rooms GA created earlier are not recorded anywhere before
     the first sync (the ref map is empty by definition), so there is nothing
     reliable to sweep there; a later sync never sweeps
     (``test_a_later_sync_does_not_sweep_a_room_the_resident_created``).
@@ -477,13 +527,19 @@ async def _sweep_unclaimed(hass: HomeAssistant, claimed: set[str]) -> list[str]:
     registry is never empty and ``site_defaults`` cannot re-seed into the gap.
     The same holds after a reflash, which is why the recovery path cleans up too.
     """
+    if wizard_started is None:
+        _LOGGER.info("rooms-sync: no wizard start recorded - nothing can be proven, sweeping nothing")
+        return []
     names = await _default_area_names(hass)
     if not names:
         return []
     area_reg = ar.async_get(hass)
     dev_reg = dr.async_get(hass)
     ent_reg = er.async_get(hass)
-    recognised = [a for a in area_reg.async_list_areas() if _is_untouched_default(a, names)]
+    recognised = [
+        a for a in area_reg.async_list_areas()
+        if _is_untouched_default(a, names) and a.created_at < wizard_started
+    ]
     swept: list[str] = []
     for area in recognised:
         if area.id in claimed:
@@ -499,7 +555,11 @@ async def _sweep_unclaimed(hass: HomeAssistant, claimed: set[str]) -> list[str]:
             continue
         if er.async_entries_for_area(ent_reg, area.id):
             continue
-        area_reg.async_delete(area.id)
+        try:
+            area_reg.async_delete(area.id)
+        except Exception as exc:
+            _LOGGER.warning("rooms-sync: could not delete leftover area %s: %s", area.id, exc)
+            continue
         swept.append(area.id)
     if swept:
         _LOGGER.info("rooms-sync: swept %d leftover default area(s): %s",
@@ -826,7 +886,7 @@ class GARoomsSyncView(HomeAssistantView):
         # claimed can look unclaimed. Deleting on that picture is exactly the
         # mistake the sweep's three safety properties exist to prevent, so a
         # batch with any failure in it sweeps nothing.
-        swept = await _sweep_unclaimed(hass, claimed) if first_sync and not failures else []
+        swept = await _safe_sweep(hass, claimed, state) if first_sync and not failures else []
 
         state[STATE_KEY] = installed
         await _get_store(hass).async_save(state)
