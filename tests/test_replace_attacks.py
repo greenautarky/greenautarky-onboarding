@@ -275,3 +275,53 @@ async def test_the_check_after_the_delete_refuses_when_completion_won_anyway(has
     hass.auth.async_remove_user = remove_then_complete
     resp = await _same(hass, OTHER)
     assert resp.status == 403 and "auth_code" not in resp.text
+
+
+# ---- a hung call must not hold the lock forever ----------------------------------
+async def test_a_hanging_store_call_times_out_with_a_german_message_and_frees_the_lock(
+    hass, run, monkeypatch  # noqa: F811
+):
+    from greenautarky_site.onboarding import wizard as wz
+    from greenautarky_site.onboarding.wizard import GAOnboardingCompleteView
+
+    await _auth(hass)
+    assert (await _post(hass, "one@example.invalid", "One")).status == 200
+    run["consents"] = {"gdpr": {"version": 1, "accepted_at": "2026-12-12T10:00:00+00:00"}}
+    monkeypatch.setattr(wz, "WIZARD_STEP_TIMEOUT_S", 0.05)
+    real_save = run_store = hass.data["greenautarky_site"]["store"].async_save
+
+    async def hang(data):
+        await asyncio.sleep(3600)
+
+    hass.data["greenautarky_site"]["store"].async_save = hang
+
+    def req():
+        r = _FakeRequest(hass, {})
+        r.cookies[SESSION_COOKIE] = hass.data["_test_sid"]
+        r.headers = {"X-GA-Lang": "de"}
+        return r
+
+    resp = await GAOnboardingCompleteView().post(req())
+    body = json.loads(resp.body)
+    assert resp.status == 503 and body["code"] == "step_timeout"
+    assert "zu lange" in body["message"]
+    assert run["completed"] is False, "an abandoned save left the device completed in memory"
+    # the lock is free again: the next call is answered (here: by the same hang, again 503)
+    again = await asyncio.wait_for(GAOnboardingCompleteView().post(req()), 2)
+    assert again.status == 503
+    # and with the store healthy again the step goes through
+    hass.data["greenautarky_site"]["store"].async_save = real_save
+    monkeypatch.setattr(wz, "WIZARD_STEP_TIMEOUT_S", 60)
+    assert (await GAOnboardingCompleteView().post(req())).status == 200
+    assert run_store is real_save
+
+
+async def test_a_hanging_create_user_step_times_out_in_german(hass, run, monkeypatch):  # noqa: F811
+    from greenautarky_site.onboarding import wizard as wz
+
+    await _auth(hass)
+    monkeypatch.setattr(wz, "WIZARD_STEP_TIMEOUT_S", 0.05)
+    hass.data["greenautarky_site"]["store"].async_save = lambda data: asyncio.sleep(3600)
+    r = await _same(hass, OTHER, replace=False, name="Two", addr="two@example.invalid")
+    body = json.loads(r.body)
+    assert r.status == 503 and body["code"] == "step_timeout" and "zu lange" in body["message"]

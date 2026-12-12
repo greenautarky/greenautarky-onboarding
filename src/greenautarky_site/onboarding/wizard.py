@@ -730,6 +730,22 @@ class GAOnboardingEthernetView(HomeAssistantView):
 _WIZARD_LOCK_KEY = "greenautarky_site_wizard_lock"
 
 
+#: A locked step that has not finished after this long is abandoned: a hung store
+#: or auth call must not hold the lock (and so every later step) forever.
+WIZARD_STEP_TIMEOUT_S = 60
+
+
+def _timed_out(request: web.Request) -> web.Response:
+    from .messages import lang_of, msg
+
+    hdr = getattr(request, "headers", None) or {}
+    lang = lang_of(hdr.get("X-GA-Lang") or hdr.get("Accept-Language", ""))
+    _LOGGER.error("onboarding: a wizard step did not finish within %s s - abandoned", WIZARD_STEP_TIMEOUT_S)
+    return web.json_response(
+        {"code": "step_timeout", "message": msg("step_timeout", lang)}, status=503
+    )
+
+
 def _wizard_lock(hass: HomeAssistant) -> asyncio.Lock:
     """ONE lock for the steps that decide who the resident is (Odoo #2287).
 
@@ -751,8 +767,11 @@ class GAOnboardingCompleteView(HomeAssistantView):
 
     async def post(self, request: web.Request) -> web.Response:
         """Complete the GA onboarding."""
-        async with _wizard_lock(request.app["hass"]):
-            return await self._post_locked(request)
+        try:
+            async with _wizard_lock(request.app["hass"]), asyncio.timeout(WIZARD_STEP_TIMEOUT_S):
+                return await self._post_locked(request)
+        except TimeoutError:
+            return _timed_out(request)
 
     async def _post_locked(self, request: web.Request) -> web.Response:
         hass: HomeAssistant = request.app["hass"]
@@ -779,10 +798,19 @@ class GAOnboardingCompleteView(HomeAssistantView):
         state = _get_state(hass)
         store = _get_store(hass)
 
-        if "complete" not in state["steps_done"]:
+        added = "complete" not in state["steps_done"]
+        if added:
             state["steps_done"].append("complete")
         state["completed"] = True
-        await store.async_save(state)
+        try:
+            await store.async_save(state)
+        except BaseException:
+            # A save that failed or was abandoned (timeout) must not leave a
+            # device that is "completed" in memory and not on disk.
+            state["completed"] = False
+            if added and "complete" in state["steps_done"]:
+                state["steps_done"].remove("complete")
+            raise
 
         # Remove the sidebar panel (for app users)
         frontend.async_remove_panel(
@@ -808,8 +836,11 @@ class GAOnboardingCreateUserView(HomeAssistantView):
 
     async def post(self, request: web.Request) -> web.Response:
         """Create a new user and return auth_code for frontend auth."""
-        async with _wizard_lock(request.app["hass"]):
-            return await self._post_locked(request)
+        try:
+            async with _wizard_lock(request.app["hass"]), asyncio.timeout(WIZARD_STEP_TIMEOUT_S):
+                return await self._post_locked(request)
+        except TimeoutError:
+            return _timed_out(request)
 
     async def _post_locked(self, request: web.Request) -> web.Response:
         hass: HomeAssistant = request.app["hass"]

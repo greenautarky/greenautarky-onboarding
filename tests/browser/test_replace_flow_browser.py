@@ -20,11 +20,31 @@ else:
 pytestmark = [pytest.mark.browser, pytest.mark.asyncio]
 
 
+_FORM = ("() => { const e = document.querySelector('ha-panel-greenautarky-setup').shadowRoot"
+         ".querySelector('ga-setup-create-user'); return e ? JSON.stringify(e._newUser) : ''; }")
+_WANT = '{"email":"a@example.invalid","password":"Correct-horse-1","password_confirm":"Correct-horse-1"}'
+
+
 async def _fill_submit(page):
+    """Fill the form and submit it - only once the page really holds what was typed.
+
+    The step re-renders while the page's own localisation settles; a fill that lands
+    in that window ended with the password appended to the address and the click
+    submitting nothing (seen: ~1 run in 10 on a cold browser). So: fill, READ BACK
+    the page's own model, and only click when it is right; otherwise fill again.
+    """
     cu = page.locator("ga-setup-create-user")
-    await cu.locator("input:not([type=password]):not([type=checkbox])").first.fill("a@example.invalid")
-    for i in await cu.locator("input[type=password]").all():
-        await i.fill("Correct-horse-1")
+    for _ in range(6):
+        await cu.locator("input:not([type=password]):not([type=checkbox])").first.fill("")
+        await cu.locator("input:not([type=password]):not([type=checkbox])").first.fill("a@example.invalid")
+        for i in await cu.locator("input[type=password]").all():
+            await i.fill("")
+            await i.fill("Correct-horse-1")
+        await page.wait_for_timeout(150)
+        if (await page.evaluate(_FORM)).replace(" ", "") == _WANT:
+            break
+    else:
+        raise AssertionError("the form never held what was typed: " + await page.evaluate(_FORM))
     await cu.locator("ha-button, button").filter(has_text="Konto erstellen").first.click()
 
 
