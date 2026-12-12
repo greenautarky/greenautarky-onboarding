@@ -9,10 +9,34 @@ test.
 
 from __future__ import annotations
 
+import atexit
+import os
+import shutil
+import tempfile
 from pathlib import Path
 
 import pytest
-from pytest_homeassistant_custom_component.common import get_test_config_dir
+import pytest_homeassistant_custom_component.common as _ha_common
+
+# EACH PYTEST PROCESS GETS ITS OWN CONFIG DIR.
+#
+# The harness' config dir lives inside the installed package and is shared by
+# every session on that venv: two runs at once (the suite and the browser tier,
+# or two branches) deleted and rewrote each other's PIN and reset files. Replace
+# it - before any test module imports the name - by a private copy that is
+# removed at exit.
+_ORIGINAL_CONFIG_DIR = _ha_common.get_test_config_dir()
+_RUN_CONFIG_DIR = tempfile.mkdtemp(prefix="ga-site-test-config-")
+shutil.copytree(_ORIGINAL_CONFIG_DIR, _RUN_CONFIG_DIR, dirs_exist_ok=True, symlinks=True)
+atexit.register(shutil.rmtree, _RUN_CONFIG_DIR, ignore_errors=True)
+
+
+def _per_run_config_dir(*add_path: str) -> str:
+    return os.path.join(_RUN_CONFIG_DIR, *add_path)
+
+
+_ha_common.get_test_config_dir = _per_run_config_dir
+get_test_config_dir = _per_run_config_dir
 
 
 @pytest.fixture(autouse=True)

@@ -118,7 +118,21 @@ def _check_pin_verified(hass: HomeAssistant, request: web.Request) -> web.Respon
         )
     if session_valid(hass, request, renew=True):
         return None
-    return web.json_response({"error": "PIN verification required"}, status=403)
+    # The session ends after 30 min idle (or on a restart): say so in the
+    # resident's language and with a code the setup page's guard acts on
+    # (back to the PIN step) - never a bare English line.
+    from .messages import lang_of, msg
+
+    hdr = getattr(request, "headers", None) or {}
+    lang = lang_of(hdr.get("X-GA-Lang") or hdr.get("Accept-Language", ""))  # the PAGE language first
+    return web.json_response(
+        {
+            "error": "PIN verification required",
+            "code": "pin_verification_required",
+            "message": msg("pin_required", lang),
+        },
+        status=403,
+    )
 
 
 async def async_verify_pin_fresh(

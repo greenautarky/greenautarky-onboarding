@@ -36,6 +36,7 @@ from ..household.sub_users import _async_create_linked_person
 from ..locale_defaults import async_apply_resident_locale_defaults
 from ..redirects import redirect_keeping_query
 from ..store import _async_get_hass_provider, _get_state, _get_store
+from .messages import lang_of, msg
 from .pin import _check_pin_verified, _pin_required
 from .session import clear_sessions, session_valid, throttle
 
@@ -457,6 +458,45 @@ class GAOnboardingStatusView(HomeAssistantView):
         return self.json(response)
 
 
+#: A consent page with fewer rendered characters than this is blank or broken
+#: (the shortest real one, the privacy page, is ~800; the telemetry page ~2200).
+MIN_CONSENT_TEXT_CHARS = 200
+TEXT_SHOWN_HEADER = "X-GA-Text-Shown"
+
+
+def _check_consent_text_shown(request: web.Request, what: str) -> web.Response | None:
+    """Refuse a consent POST from a page that says it showed no text (Odoo #2287).
+
+    The setup page's guard sends ``X-GA-Text-Shown: <characters rendered>`` with
+    the privacy POST (and with ``/telemetry``, which the compiled wizard does NOT
+    use: it stores the telemetry decision over the websocket, where this check
+    cannot run - there the guard's inert page is the protection). The header is a
+    CLAIM OF THE PAGE: protection against a blank page in a normal browser, not
+    proof of consent - any client can send any number. A versioned text hash is a
+    later step (Odoo #2287 follow-up). Present and too small: refuse
+    with 409 and record nothing. ABSENT: a page cached from before this version
+    cannot send it, and must not break an onboarding that is already running -
+    accepted, and logged so the gap is visible.
+    """
+    raw = (getattr(request, "headers", None) or {}).get(TEXT_SHOWN_HEADER)
+    if raw is None:
+        _LOGGER.warning(
+            "onboarding: %s consent without %s - an older setup page; accepted", what, TEXT_SHOWN_HEADER
+        )
+        return None
+    try:
+        shown = int(str(raw).strip())
+    except ValueError:
+        shown = -1
+    if shown >= MIN_CONSENT_TEXT_CHARS:
+        return None
+    _LOGGER.warning("onboarding: %s consent refused - the page showed %s characters of text", what, raw)
+    lang = lang_of((getattr(request, "headers", None) or {}).get("Accept-Language", ""))
+    return web.json_response(
+        {"code": "consent_text_not_shown", "message": msg("text_not_shown", lang)}, status=409
+    )
+
+
 class GAOnboardingGDPRView(HomeAssistantView):
     """Handle GDPR consent."""
 
@@ -488,6 +528,8 @@ class GAOnboardingGDPRView(HomeAssistantView):
                 },
                 status=400,
             )
+        if err := _check_consent_text_shown(request, "gdpr"):
+            return err
         state["gdpr_accepted"] = True
         # Write the versioned record the gate on `complete` reads; the legacy
         # boolean alone left the two sources of truth apart (Odoo #1004, F-B).
@@ -617,6 +659,8 @@ class GAOnboardingTelemetryView(HomeAssistantView):
         store = _get_store(hass)
 
         body = await request.json()
+        if err := _check_consent_text_shown(request, "telemetry"):
+            return err
 
         # Forward to greenautarky_telemetry — as a DECISION, through its entry
         # point. This used to write `error_logs` / `metrics` as flat keys into
@@ -683,6 +727,37 @@ class GAOnboardingEthernetView(HomeAssistantView):
         return self.json({"status": "ok", "ethernet": "managed_by_fleet_manager"})
 
 
+_WIZARD_LOCK_KEY = "greenautarky_site_wizard_lock"
+
+
+#: A locked step that has not finished after this long is abandoned: a hung store
+#: or auth call must not hold the lock (and so every later step) forever.
+WIZARD_STEP_TIMEOUT_S = 60
+
+
+def _timed_out(request: web.Request) -> web.Response:
+    from .messages import lang_of, msg
+
+    hdr = getattr(request, "headers", None) or {}
+    lang = lang_of(hdr.get("X-GA-Lang") or hdr.get("Accept-Language", ""))
+    _LOGGER.error("onboarding: a wizard step did not finish within %s s - abandoned", WIZARD_STEP_TIMEOUT_S)
+    return web.json_response(
+        {"code": "step_timeout", "message": msg("step_timeout", lang)}, status=503
+    )
+
+
+def _wizard_lock(hass: HomeAssistant) -> asyncio.Lock:
+    """ONE lock for the steps that decide who the resident is (Odoo #2287).
+
+    ``complete``, ``create_user`` and the replacement inside it must not
+    interleave: a ``complete`` that lands while a replacement is awaiting its
+    deletes used to hand out a new account and an auth_code AFTER completion,
+    and two taps on "replace" raced into a KeyError. The gates are checked
+    again once the lock is held (they run inside the locked body).
+    """
+    return hass.data.setdefault(_WIZARD_LOCK_KEY, asyncio.Lock())
+
+
 class GAOnboardingCompleteView(HomeAssistantView):
     """Mark onboarding as complete."""
 
@@ -692,6 +767,13 @@ class GAOnboardingCompleteView(HomeAssistantView):
 
     async def post(self, request: web.Request) -> web.Response:
         """Complete the GA onboarding."""
+        try:
+            async with _wizard_lock(request.app["hass"]), asyncio.timeout(WIZARD_STEP_TIMEOUT_S):
+                return await self._post_locked(request)
+        except TimeoutError:
+            return _timed_out(request)
+
+    async def _post_locked(self, request: web.Request) -> web.Response:
         hass: HomeAssistant = request.app["hass"]
         if err := _check_not_completed(hass):
             return err
@@ -716,10 +798,19 @@ class GAOnboardingCompleteView(HomeAssistantView):
         state = _get_state(hass)
         store = _get_store(hass)
 
-        if "complete" not in state["steps_done"]:
+        added = "complete" not in state["steps_done"]
+        if added:
             state["steps_done"].append("complete")
         state["completed"] = True
-        await store.async_save(state)
+        try:
+            await store.async_save(state)
+        except BaseException:
+            # A save that failed or was abandoned (timeout) must not leave a
+            # device that is "completed" in memory and not on disk.
+            state["completed"] = False
+            if added and "complete" in state["steps_done"]:
+                state["steps_done"].remove("complete")
+            raise
 
         # Remove the sidebar panel (for app users)
         frontend.async_remove_panel(
@@ -745,6 +836,13 @@ class GAOnboardingCreateUserView(HomeAssistantView):
 
     async def post(self, request: web.Request) -> web.Response:
         """Create a new user and return auth_code for frontend auth."""
+        try:
+            async with _wizard_lock(request.app["hass"]), asyncio.timeout(WIZARD_STEP_TIMEOUT_S):
+                return await self._post_locked(request)
+        except TimeoutError:
+            return _timed_out(request)
+
+    async def _post_locked(self, request: web.Request) -> web.Response:
         hass: HomeAssistant = request.app["hass"]
         if err := _check_not_completed(hass):
             return err
@@ -775,12 +873,10 @@ class GAOnboardingCreateUserView(HomeAssistantView):
         # reset device ended up seeding rooms called "Living Room" (KB #169).
         # German is the product default; an explicit choice still wins.
         language = (body.get("language") or SITE_DEFAULT_LANGUAGE).strip()
+        lang = lang_of(language)
 
         if not name or not username or not password or not client_id:
-            return self.json_message(
-                "client_id, name, username, and password are required",
-                status_code=400,
-            )
+            return self.json_message(msg("fields_required", lang), status_code=400)
 
         # Create user in normal user group (not admin)
         provider = _async_get_hass_provider(hass)
@@ -820,11 +916,13 @@ class GAOnboardingCreateUserView(HomeAssistantView):
                 run_state = _get_state(hass)
                 replaceable = await _async_replaceable_run_account(hass, run_state, request)
                 if body.get("replace_account") is True and replaceable is not None:
-                    if err := throttle(hass, "replace", limit=3, window_s=600):
+                    if err := throttle(hass, "replace", limit=10, window_s=600, lang=lang):
                         return err
                     # Explicit request from a PIN-verified run (see
                     # _async_replaceable_run_account): the old account goes.
                     await _async_delete_run_account(hass, provider, run_state, replaceable)
+                    if err := _check_not_completed(hass):  # belt and braces next to the lock
+                        return err
                     hint = None
             if hint is not None:
                 _LOGGER.warning(
@@ -837,25 +935,34 @@ class GAOnboardingCreateUserView(HomeAssistantView):
                         "hint": hint,
                         # The page offers "replace" only when this is true.
                         "replaceable": replaceable is not None,
-                        "message": (
-                            "An account was already created on this device "
-                            f"({hint}). Sign in with that address; a second "
-                            "account is not created."
-                        ),
+                        "message": msg("account_exists_other", lang, hint=hint),
                     },
                     status=409,
                 )
         if state != "absent":
-            if err := throttle(hass, "adopt", limit=5, window_s=600):
-                return err
+            # Guessing protection against someone WITHOUT this run's proof: 5
+            # tries / 10 min. The resident who proved the PIN in this run and
+            # is typing the address of the account THIS run created is exempt
+            # (Odoo #2287): locking them out for ten minutes after a few tries
+            # on a flaky page was a dead end, and that account is theirs to
+            # replace anyway. Everyone else - no PIN proof, an account the run
+            # did not create, a completed onboarding - keeps the limit.
+            run_acct = (
+                await _async_replaceable_run_account(hass, _get_state(hass), request)
+                if existing_user is not None
+                else None
+            )
+            own_run_account = run_acct is not None and run_acct.id == existing_user.id
+            if not own_run_account:
+                if err := throttle(hass, "adopt", limit=5, window_s=600, lang=lang):
+                    return err
             # Adopting an account — or healing a half-created one — means handing
             # out an auth_code for it, so the password has to be checked FIRST.
             # Without this, everyone who gets past the physical PIN could sign in
             # as an already-onboarded resident by typing their address — the
             # retry fix would have traded a dead end for a way in. The legitimate
             # case is someone re-submitting the form they just filled, so they
-            # have the password; a mismatch is a wrong password, not a dead end,
-            # and says so.
+            # have the password; a mismatch is a wrong password...
             try:
                 await provider.async_validate_login(username, password)
             except InvalidAuth:
@@ -864,11 +971,46 @@ class GAOnboardingCreateUserView(HomeAssistantView):
                     "match — refusing to adopt the account",
                     username, state,
                 )
-                return self.json_message(
-                    "An account with this address already exists on this "
-                    "device. Enter its password to continue.",
-                    status_code=401,
+                # ...and it must not be a dead end (Odoo #2287). The SAME address
+                # with another password is, in practice, a resident who started
+                # the wizard again after the first password was lost to a dropped
+                # page. If that address is THE account this very run created and
+                # this browser proved the PIN, the resident may replace it - the
+                # same rule, and the same guard, as a different address
+                # (_async_replaceable_run_account). Anything else - completed,
+                # no PIN proof from this browser, an account this run did not
+                # create - stays a plain 401: this is never a way to take over
+                # an existing resident's account.
+                run_state = _get_state(hass)
+                replaceable = (
+                    await _async_replaceable_run_account(hass, run_state, request)
+                    if existing_user is not None
+                    else None
                 )
+                if replaceable is None or replaceable.id != existing_user.id:
+                    return self.json_message(msg("wrong_password", lang), status_code=401)
+                if body.get("replace_account") is not True:
+                    return web.json_response(
+                        {
+                            "code": "account_exists",
+                            "hint": _mask_username(username),
+                            "replaceable": True,
+                            "message": msg(
+                                "account_exists", lang, hint=_mask_username(username)
+                            ),
+                        },
+                        status=409,
+                    )
+                if err := throttle(hass, "replace", limit=10, window_s=600, lang=lang):
+                    return err
+                await _async_delete_run_account(hass, provider, run_state, replaceable)
+                if err := _check_not_completed(hass):  # belt and braces next to the lock
+                    return err
+                # The old account is gone: create the new one below.
+                state, existing_user, credentials = await _async_account_state(
+                    hass, provider, username
+                )
+        if state != "absent":
             if state == "linked":
                 _LOGGER.info(
                     "onboarding: %s already exists and the password matched — "
@@ -909,7 +1051,7 @@ class GAOnboardingCreateUserView(HomeAssistantView):
                     "removed so the step can be retried", username,
                 )
                 return self.json_message(
-                    "Could not create the account credential", status_code=400
+                    msg("credential_failed", lang), status_code=400
                 )
 
         # Create a linked Person (guaranteed fleet-wide — ADR-0006).
