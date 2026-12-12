@@ -106,6 +106,42 @@ async def _wait_step(page, want, timeout=5000):
         " return s && s.tagName.toLowerCase() === w; }", arg=want, timeout=timeout)
 
 
+_FORM = ("() => { const e = document.querySelector('ha-panel-greenautarky-setup').shadowRoot"
+         ".querySelector('ga-setup-create-user'); return e ? JSON.stringify(e._newUser) : ''; }")
+_WANT = {"email": "a@example.invalid", "password": "Correct-horse-1", "password_confirm": "Correct-horse-1"}
+
+
+def _same_form(raw: str) -> bool:
+    """The page's own model, compared as data (its key order is not fixed)."""
+    try:
+        return json.loads(raw) == _WANT
+    except ValueError:
+        return False
+
+
+async def _fill_submit(page):
+    """Fill the form and submit it - only once the page really holds what was typed.
+
+    The step re-renders while the page's own localisation settles; a fill that lands
+    in that window ended with the password appended to the address and the click
+    submitting nothing (seen: ~1 run in 10 on a cold browser). So: fill, READ BACK
+    the page's own model, and only click when it is right; otherwise fill again.
+    """
+    cu = page.locator("ga-setup-create-user")
+    for _ in range(6):
+        await cu.locator("input:not([type=password]):not([type=checkbox])").first.fill("")
+        await cu.locator("input:not([type=password]):not([type=checkbox])").first.fill("a@example.invalid")
+        for i in await cu.locator("input[type=password]").all():
+            await i.fill("")
+            await i.fill("Correct-horse-1")
+        await page.wait_for_timeout(150)
+        if _same_form(await page.evaluate(_FORM)):
+            break
+    else:
+        raise AssertionError("the form never held what was typed: " + await page.evaluate(_FORM))
+    await cu.locator("ha-button, button").filter(has_text="Konto erstellen").first.click()
+
+
 # ---- 1. resume ---------------------------------------------------------------
 @pytest.mark.parametrize("status,want,banner", [
     ({"pin_verified": True, "steps_done": ["pin", "gdpr", "account"]}, "ga-setup-create-user", True),
@@ -140,11 +176,7 @@ async def test_a_hung_request_becomes_a_german_message_with_a_retry_button():
             if await _step(page) == "ga-setup-create-user":
                 break
         assert await _step(page) == "ga-setup-create-user"
-        cu = page.locator("ga-setup-create-user")
-        await cu.locator("input:not([type=password]):not([type=checkbox])").first.fill("a@example.invalid")
-        for i in await cu.locator("input[type=password]").all():
-            await i.fill("Correct-horse-1")
-        await cu.locator("ha-button, button").filter(has_text="Konto erstellen").first.click()
+        await _fill_submit(page)
         await page.wait_for_timeout(300)
         await page.clock.run_for(5000)
         assert await page.locator("#ga-guard-slow").count() == 0, "message shown too early"
@@ -240,11 +272,7 @@ async def test_a_refused_step_because_the_pin_session_ended_returns_to_the_pin_s
     async with playwright_async.async_playwright() as pw:
         browser, page = await _open(pw, device)
         await _wait_step(page, "ga-setup-create-user")
-        cu = page.locator("ga-setup-create-user")
-        await cu.locator("input:not([type=password]):not([type=checkbox])").first.fill("a@example.invalid")
-        for i in await cu.locator("input[type=password]").all():
-            await i.fill("Correct-horse-1")
-        await cu.locator("ha-button, button").filter(has_text="Konto erstellen").first.click()
+        await _fill_submit(page)
         await _wait_step(page, "ga-setup-pin")
         assert "PIN-Bestätigung ist abgelaufen" in await page.locator("#ga-guard-pin").inner_text()
         await browser.close()
