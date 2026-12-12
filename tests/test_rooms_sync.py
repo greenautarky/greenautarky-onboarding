@@ -75,6 +75,18 @@ def _seed_default_areas(hass) -> None:
         registry.async_create(name)
 
 
+def _resident_began_the_wizard(state, *, minutes_from_now: int = 1) -> None:
+    """The sweep's time anchor: the resident's first consent. A positive offset
+    puts it AFTER the areas the test just made (provisioning-era), a negative one
+    BEFORE them (made by the resident)."""
+    from datetime import timedelta
+
+    from homeassistant.util import dt as dt_util
+
+    when = (dt_util.utcnow() + timedelta(minutes=minutes_from_now)).isoformat()
+    state["consents"] = {"gdpr": {"version": 1, "accepted_at": when}}
+
+
 def _add_zigbee_device(hass, ieee: str):
     """A device registry entry shaped like a Zigbee2MQTT device."""
     entry = dr.async_get(hass).async_get_or_create(
@@ -367,8 +379,9 @@ async def test_the_first_sync_sweeps_the_empty_rooms_core_seeded(hass):
     cannot be switched off. Ref-only matching never adopts them, so the first
     sync clears them — after creating, so the registry is never empty and
     site_defaults cannot re-seed into the gap."""
-    _seed(hass)
+    st = _seed(hass)
     _seed_default_areas(hass)
+    _resident_began_the_wizard(st)      # the defaults predate the resident's wizard
     assert len(ar.async_get(hass).async_list_areas()) == 3
 
     resp = await _post(hass, {"rooms": [
@@ -382,8 +395,9 @@ async def test_the_first_sync_sweeps_the_empty_rooms_core_seeded(hass):
 
 async def test_the_sweep_never_touches_a_room_that_holds_a_device(hass, config_entry):
     """The guard that makes it safe rather than a `replace` in disguise."""
-    _seed(hass)
+    st = _seed(hass)
     _seed_default_areas(hass)
+    _resident_began_the_wizard(st)
     device = _add_zigbee_device(hass, IEEE_A)
     dr.async_get(hass).async_update_device(device.id, area_id="kitchen")
 
@@ -736,8 +750,9 @@ async def test_a_batch_with_a_failure_in_it_sweeps_nothing(hass):
     looks unclaimed — and the sweep deletes unclaimed empty areas. Deleting on
     a picture we know is incomplete is the one thing the sweep's safety
     properties exist to prevent."""
-    _seed(hass)
+    st = _seed(hass)
     _seed_default_areas(hass)                # Living Room / Kitchen / Bedroom
+    _resident_began_the_wizard(st)           # so that, but for the failure, they WOULD go
 
     resp = await _post(hass, {"rooms": [
         {"ref": "room_1a4", "name": "Wohnzimmer"},
