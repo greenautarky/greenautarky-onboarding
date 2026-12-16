@@ -10,14 +10,18 @@ from __future__ import annotations
 
 import hmac
 import logging
+import re
+import secrets
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from aiohttp import web
 from homeassistant.auth.providers.homeassistant import InvalidUser
+from homeassistant.components import persistent_notification
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.core import HomeAssistant
+from homeassistant.util import dt as dt_util
 
 from ..const import PIN_MAX_DELAY
 from ..store import _async_get_hass_provider, _get_state, _get_store
@@ -25,12 +29,17 @@ from .pin import _pin_file_path, _pin_required
 
 _LOGGER = logging.getLogger(__name__)
 
-#: F3a (2.12.13): a password reset behind the sticker PIN ALONE is switched off
-#: over HTTP. The PIN is permanent (printed on the label, never rotated) and the
-#: endpoint is reachable from the internet, so "label in hand" was enough to take
-#: over any tenant account. Interim until the support-code reset lands; flip to
-#: True only together with that second factor.
-PIN_ONLY_RESET_ENABLED = False
+#: F3a (2.12.13, Odoo #1895): a password reset behind the sticker PIN ALONE was
+#: switched off over HTTP. The PIN is permanent (printed on the label, never
+#: rotated), so "label in hand" is enough to take over a tenant account.
+#:
+#: 2.17.3 (owner decision 2026-12-16): ON again, because a resident who forgot
+#: the password had no way back in. F3a is ACCEPTED RISK until the press-to-confirm
+#: on the device key (Odoo #1915, V1.7) replaces this. Safeguards that come with
+#: it: an audit line for every attempt (``_audit``) and a notification for the
+#: residents after every success (``_notify_residents``). The switch stays as a
+#: kill switch: False answers 403 ``password_reset_disabled`` on both endpoints.
+PIN_ONLY_RESET_ENABLED = True
 
 
 def _pin_only_reset_disabled() -> web.Response | None:
@@ -47,6 +56,50 @@ def _pin_only_reset_disabled() -> web.Response | None:
         },
         status=403,
     )
+
+
+_SOURCE_OK = re.compile(r"^[0-9A-Fa-f:.%]{1,64}$")
+
+
+def _audit(
+    request: Any, action: str, outcome: str, user_id: str | None = None
+) -> None:
+    """One audit line per attempt, success and refusal.
+
+    ``GA-AUDIT password_reset action=<users|reset> outcome=<...> user_id=<id|->
+    source=<ip|-> time=<UTC iso>``. WARNING so it survives a raised log level.
+    Never the PIN, a password, or the typed username (attacker-controlled text):
+    ``user_id`` is Home Assistant's own id and only set once the target is resolved.
+    """
+    remote = getattr(request, "remote", None)
+    source = remote if isinstance(remote, str) and _SOURCE_OK.match(remote) else "-"
+    _LOGGER.warning(
+        "GA-AUDIT password_reset action=%s outcome=%s user_id=%s source=%s time=%s",
+        action,
+        outcome,
+        user_id or "-",
+        source,
+        datetime.now(UTC).isoformat(timespec="seconds"),
+    )
+
+
+def _notify_residents(hass: HomeAssistant) -> None:
+    """Tell the residents their password was just reset (persistent notification).
+
+    One notification per reset (own id): a second reset must not overwrite the
+    first notice. A failure here is loud but never undoes the reset that already
+    happened.
+    """
+    try:
+        when = dt_util.as_local(dt_util.utcnow()).strftime("%Y-%m-%d %H:%M")
+        persistent_notification.async_create(
+            hass,
+            f"Your password was reset on {when}. If this was not you, contact support.",
+            title="Password reset",
+            notification_id=f"greenautarky_site_password_reset_{secrets.token_hex(4)}",
+        )
+    except Exception:  # the audit line is the record of last resort
+        _LOGGER.exception("could not create the password-reset notification")
 
 
 # Load HTML templates once at import time
@@ -139,6 +192,7 @@ class GAPasswordResetUsersView(HomeAssistantView):
 
         # Rate limit check
         if err := _check_pw_reset_rate_limit(state):
+            _audit(request, "users", "refused_locked")
             return err
 
         body = await request.json()
@@ -146,6 +200,7 @@ class GAPasswordResetUsersView(HomeAssistantView):
 
         # PIN file must exist
         if not _pin_required(hass):
+            _audit(request, "users", "refused_no_pin")
             return self.json(
                 {"error": "No PIN configured on this device"}, status_code=404
             )
@@ -165,6 +220,7 @@ class GAPasswordResetUsersView(HomeAssistantView):
                 attempts,
                 delay,
             )
+            _audit(request, "users", "refused_wrong_pin")
             return self.json(
                 {
                     "status": "error",
@@ -194,6 +250,7 @@ class GAPasswordResetUsersView(HomeAssistantView):
             if username:
                 users.append({"name": user.name, "username": username})
 
+        _audit(request, "users", "ok")
         return self.json({"status": "ok", "users": users})
 
 
@@ -218,6 +275,7 @@ class GAPasswordResetView(HomeAssistantView):
 
         # Rate limit check
         if err := _check_pw_reset_rate_limit(state):
+            _audit(request, "reset", "refused_locked")
             return err
 
         body = await request.json()
@@ -226,6 +284,7 @@ class GAPasswordResetView(HomeAssistantView):
         new_password = body.get("new_password", "")
 
         if not username or not new_password:
+            _audit(request, "reset", "refused_bad_request")
             return self.json(
                 {"error": "username and new_password are required"},
                 status_code=400,
@@ -233,6 +292,7 @@ class GAPasswordResetView(HomeAssistantView):
 
         # PIN file must exist
         if not _pin_required(hass):
+            _audit(request, "reset", "refused_no_pin")
             return self.json(
                 {"error": "No PIN configured on this device"}, status_code=404
             )
@@ -252,6 +312,7 @@ class GAPasswordResetView(HomeAssistantView):
                 attempts,
                 delay,
             )
+            _audit(request, "reset", "refused_wrong_pin")
             return self.json(
                 {
                     "status": "error",
@@ -278,6 +339,7 @@ class GAPasswordResetView(HomeAssistantView):
                 break
 
         if target_user is None:
+            _audit(request, "reset", "refused_unknown_user")
             return self.json(
                 {"error": "User not found or not resettable"},
                 status_code=404,
@@ -288,6 +350,7 @@ class GAPasswordResetView(HomeAssistantView):
         try:
             await provider.async_change_password(username, new_password)
         except InvalidUser:
+            _audit(request, "reset", "refused_unknown_user", target_user.id)
             return self.json(
                 {"error": "User not found in auth provider"},
                 status_code=404,
@@ -309,4 +372,6 @@ class GAPasswordResetView(HomeAssistantView):
             target_user.name,
             revoked,
         )
+        _audit(request, "reset", "ok", target_user.id)
+        _notify_residents(hass)
         return self.json({"status": "ok"})
