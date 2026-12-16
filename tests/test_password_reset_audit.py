@@ -167,3 +167,81 @@ async def test_two_resets_leave_two_notifications(hass, household):
     assert (await _reset(hass, "anna@example.org", password="first-pass-123")).status == 200
     assert (await _reset(hass, "anna@example.org", password="second-pass-123")).status == 200
     assert len(_notifications(hass)) == 2
+
+
+async def test_the_user_listing_success_is_audited(hass, household, caplog):
+    caplog.set_level(logging.DEBUG)
+    assert (await GAPasswordResetUsersView().post(_Req(hass, {"pin": PIN}))).status == 200
+    assert [(ln["action"], ln["outcome"]) for ln in _audit_lines(caplog)] == [("users", "ok")]
+
+
+async def test_a_locked_listing_is_audited(hass, household, caplog):
+    caplog.set_level(logging.DEBUG)
+    for pin in ("000000", "000001"):
+        await GAPasswordResetUsersView().post(_Req(hass, {"pin": pin}))
+    caplog.clear()
+    assert (await GAPasswordResetUsersView().post(_Req(hass, {"pin": PIN}))).status == 429
+    assert [(ln["action"], ln["outcome"]) for ln in _audit_lines(caplog)] == [("users", "refused_locked")]
+
+
+async def test_a_listing_without_a_pin_file_is_audited(hass, household, caplog):
+    from pathlib import Path
+
+    from pytest_homeassistant_custom_component.common import get_test_config_dir
+
+    from greenautarky_site.const import PIN_FILE
+
+    caplog.set_level(logging.DEBUG)
+    (Path(get_test_config_dir()) / PIN_FILE).unlink()
+    assert (await GAPasswordResetUsersView().post(_Req(hass, {"pin": PIN}))).status == 404
+    assert [(ln["action"], ln["outcome"]) for ln in _audit_lines(caplog)] == [("users", "refused_no_pin")]
+
+
+async def test_a_vanished_auth_user_is_audited_with_its_id(hass, household, caplog, monkeypatch):
+    from homeassistant.auth.providers.homeassistant import InvalidUser
+
+    provider, _ = household
+
+    async def _gone(*_a, **_k):
+        raise InvalidUser
+
+    monkeypatch.setattr(provider, "async_change_password", _gone)
+    caplog.set_level(logging.DEBUG)
+    anna = await _by_name(hass, "Anna")
+    assert (await _reset(hass, "anna@example.org")).status == 404
+    line = _audit_lines(caplog)[0]
+    assert (line["outcome"], line["user_id"]) == ("refused_unknown_user", anna.id)
+
+
+async def test_a_failing_notification_does_not_undo_the_reset(hass, household, monkeypatch):
+    from greenautarky_site.onboarding import password_reset
+
+    def _boom(*_a, **_k):
+        raise RuntimeError("notify down")
+
+    monkeypatch.setattr(password_reset.persistent_notification, "async_create", _boom)
+    provider, _ = household
+    assert (await _reset(hass, "anna@example.org")).status == 200
+    await provider.async_validate_login("anna@example.org", NEW_PW)
+
+
+async def test_a_failing_state_save_still_leaves_audit_and_notice(hass, household, caplog):
+    caplog.set_level(logging.DEBUG)
+    _ = household
+    store = hass.data["greenautarky_site"]["store"]
+
+    async def _fail(_data):
+        raise OSError("disk full")
+
+    store.async_save = _fail
+    with pytest.raises(OSError):
+        await _reset(hass, "anna@example.org")
+    assert [ln["outcome"] for ln in _audit_lines(caplog)] == ["ok"]
+    assert len(_notifications(hass)) == 1
+
+
+def test_a_source_with_a_trailing_newline_is_not_accepted():
+    from greenautarky_site.onboarding.password_reset import _SOURCE_OK
+
+    assert _SOURCE_OK.fullmatch("192.0.2.7")
+    assert not _SOURCE_OK.fullmatch("192.0.2.7\n")

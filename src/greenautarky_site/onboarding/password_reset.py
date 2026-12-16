@@ -72,7 +72,7 @@ def _audit(
     ``user_id`` is Home Assistant's own id and only set once the target is resolved.
     """
     remote = getattr(request, "remote", None)
-    source = remote if isinstance(remote, str) and _SOURCE_OK.match(remote) else "-"
+    source = remote if isinstance(remote, str) and _SOURCE_OK.fullmatch(remote) else "-"
     _LOGGER.warning(
         "GA-AUDIT password_reset action=%s outcome=%s user_id=%s source=%s time=%s",
         action,
@@ -361,6 +361,11 @@ class GAPasswordResetView(HomeAssistantView):
         # password is logged out. Other users' tokens are not touched.
         revoked = _revoke_refresh_tokens(hass, target_user)
 
+        # The password is already changed: record and announce it BEFORE the
+        # state save, so a failing save cannot leave a reset with no trace.
+        _audit(request, "reset", "ok", target_user.id)
+        _notify_residents(hass)
+
         # Reset PIN attempt counter on success
         state["pw_reset_pin_attempts"] = 0
         state["pw_reset_pin_locked_until"] = None
@@ -372,6 +377,4 @@ class GAPasswordResetView(HomeAssistantView):
             target_user.name,
             revoked,
         )
-        _audit(request, "reset", "ok", target_user.id)
-        _notify_residents(hass)
         return self.json({"status": "ok"})
