@@ -245,3 +245,59 @@ def test_a_source_with_a_trailing_newline_is_not_accepted():
 
     assert _SOURCE_OK.fullmatch("192.0.2.7")
     assert not _SOURCE_OK.fullmatch("192.0.2.7\n")
+
+
+async def test_no_log_line_names_the_typed_username_or_the_display_name(hass, household, caplog):
+    """The success path used to log the username and the user's name at INFO."""
+    caplog.set_level(logging.DEBUG)
+    assert (await _reset(hass, "anna@example.org")).status == 200
+    ours = [r for r in caplog.records if r.name.startswith("greenautarky_site")]
+    assert ours, "no greenautarky_site log record captured - the check would be vacuous"
+    for rec in ours:  # Home Assistant's own debug store-writes are not ours
+        msg = rec.getMessage()
+        assert "anna@example.org" not in msg, msg
+        assert "Anna" not in msg, msg
+
+
+async def test_a_failing_session_revoke_still_leaves_audit_and_notice(hass, household, caplog, monkeypatch):
+    from greenautarky_site.onboarding import password_reset
+
+    def _boom(*_a, **_k):
+        raise RuntimeError("revoke down")
+
+    monkeypatch.setattr(password_reset, "_revoke_refresh_tokens", _boom)
+    caplog.set_level(logging.DEBUG)
+    with pytest.raises(RuntimeError):
+        await _reset(hass, "anna@example.org")
+    assert [ln["outcome"] for ln in _audit_lines(caplog)] == ["ok"]
+    assert len(_notifications(hass)) == 1
+
+
+@pytest.mark.parametrize("view", ["users", "reset"])
+async def test_a_parallel_burst_of_wrong_pins_cannot_pass_the_lock(hass, household, monkeypatch, view):
+    """Lock check -> verify -> increment must be one step: ten concurrent wrong
+    PINs may get at most the two free tries (the second arms the lock) verified."""
+    import asyncio
+
+    from greenautarky_site.onboarding import password_reset
+
+    verified = 0
+    real = password_reset._verify_pw_reset_pin
+
+    def _counting(*a, **k):
+        nonlocal verified
+        verified += 1
+        return real(*a, **k)
+
+    monkeypatch.setattr(password_reset, "_verify_pw_reset_pin", _counting)
+
+    class _SlowReq(_Req):
+        async def json(self):
+            await asyncio.sleep(0)  # a real request body arrives later
+            return self._body
+
+    body = {"pin": "000000", "username": "anna@example.org", "new_password": NEW_PW}
+    cls = GAPasswordResetUsersView if view == "users" else GAPasswordResetView
+    resps = await asyncio.gather(*[cls().post(_SlowReq(hass, dict(body))) for _ in range(10)])
+    assert sorted({r.status for r in resps}) == [401, 429]
+    assert verified <= 2, f"{verified} wrong PINs were verified before the lock held"

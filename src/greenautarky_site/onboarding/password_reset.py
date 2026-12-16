@@ -8,6 +8,7 @@ via flasher/SSH.
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import logging
 import re
@@ -81,6 +82,13 @@ def _audit(
         source,
         datetime.now(UTC).isoformat(timespec="seconds"),
     )
+
+
+def _attempt_lock(hass: HomeAssistant) -> asyncio.Lock:
+    """One lock for both endpoints: lock check -> PIN verify -> counter update is
+    a single step. Without it a parallel burst passes the lock check before the
+    first wrong PIN has been counted."""
+    return hass.data.setdefault("greenautarky_site_pw_reset_lock", asyncio.Lock())
 
 
 def _notify_residents(hass: HomeAssistant) -> None:
@@ -187,6 +195,13 @@ class GAPasswordResetUsersView(HomeAssistantView):
         if err := _pin_only_reset_disabled():
             return err
         hass: HomeAssistant = request.app["hass"]
+        body = await request.json()
+        async with _attempt_lock(hass):
+            return await self._post(request, hass, body)
+
+    async def _post(
+        self, request: web.Request, hass: HomeAssistant, body: Any
+    ) -> web.Response:
         state = _get_state(hass)
         store = _get_store(hass)
 
@@ -195,7 +210,6 @@ class GAPasswordResetUsersView(HomeAssistantView):
             _audit(request, "users", "refused_locked")
             return err
 
-        body = await request.json()
         submitted_pin = body.get("pin", "")
 
         # PIN file must exist
@@ -270,6 +284,13 @@ class GAPasswordResetView(HomeAssistantView):
         if err := _pin_only_reset_disabled():
             return err
         hass: HomeAssistant = request.app["hass"]
+        body = await request.json()
+        async with _attempt_lock(hass):
+            return await self._post(request, hass, body)
+
+    async def _post(
+        self, request: web.Request, hass: HomeAssistant, body: Any
+    ) -> web.Response:
         state = _get_state(hass)
         store = _get_store(hass)
 
@@ -278,7 +299,6 @@ class GAPasswordResetView(HomeAssistantView):
             _audit(request, "reset", "refused_locked")
             return err
 
-        body = await request.json()
         submitted_pin = body.get("pin", "")
         username = body.get("username", "").strip()
         new_password = body.get("new_password", "")
@@ -356,15 +376,16 @@ class GAPasswordResetView(HomeAssistantView):
                 status_code=404,
             )
 
+        # The password is already changed: record and announce it NOW, before
+        # the session revoke and the state save, so a failure in either cannot
+        # leave a reset with no trace.
+        _audit(request, "reset", "ok", target_user.id)
+        _notify_residents(hass)
+
         # A reset ends the user's sessions (ADR-0040 D6): every refresh token
         # of THIS user is revoked, so a device still logged in with the old
         # password is logged out. Other users' tokens are not touched.
         revoked = _revoke_refresh_tokens(hass, target_user)
-
-        # The password is already changed: record and announce it BEFORE the
-        # state save, so a failing save cannot leave a reset with no trace.
-        _audit(request, "reset", "ok", target_user.id)
-        _notify_residents(hass)
 
         # Reset PIN attempt counter on success
         state["pw_reset_pin_attempts"] = 0
@@ -372,9 +393,8 @@ class GAPasswordResetView(HomeAssistantView):
         await store.async_save(state)
 
         _LOGGER.info(
-            "Password reset via PIN for user '%s' (%s); %d session(s) ended",
-            username,
-            target_user.name,
+            "Password reset via PIN for user %s; %d session(s) ended",
+            target_user.id,
             revoked,
         )
         return self.json({"status": "ok"})
