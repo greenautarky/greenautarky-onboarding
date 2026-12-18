@@ -68,18 +68,21 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from aiohttp import web
 from homeassistant.components.http import HomeAssistantView
-from homeassistant.core import HomeAssistant
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import label_registry as lr
+from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.util import dt as dt_util
 from homeassistant.util import slugify
 
+from .const import DOMAIN
 from .store import _get_state, _get_store
 
 _LOGGER = logging.getLogger(__name__)
@@ -97,6 +100,37 @@ MAX_MEMBERS_PER_ROOM = 128
 # state key: {area_id: name GACI installed}. Lets a later sync report that the
 # resident has renamed a room WITHOUT the new name ever leaving the device.
 STATE_KEY = "rooms_sync_installed_names"
+
+# PENDING MEMBERS (Odoo #2325)
+# ---------------------------
+# A member whose IEEE is not in the device registry yet used to be reported in
+# `members_unknown` and then forgotten, while the job read "succeeded". After a
+# gateway replacement with a Zigbee restore, or for a sensor placed in the app
+# before its interview, the room stayed empty for good: no heating plan, no
+# radiator_data.
+#
+# state key: {ieee: {"area_id": str, "since": ISO timestamp}}. Persisted in the
+# component's own Store, so a Core restart does not lose it. The area_id is the
+# PLAIN id and never leaves the device (the same rule as the sync response).
+PENDING_KEY = "rooms_pending_members"
+
+# A pending member is NOT held forever: a sensor that never joins is a defect to
+# look at, not a promise to keep. 30 days outlasts a gateway swap, a delayed
+# delivery and a sensor that waits for a battery, and is short enough that a
+# typo in an installer's list does not sit in the store for the life of the
+# device. Expiry is logged at WARNING and counted in the sync response.
+PENDING_TTL = timedelta(days=30)
+MAX_PENDING = 256
+_PENDING_SWEEP_EVERY = timedelta(hours=6)
+
+# Only a full 16-hex-digit address can ever match a registry entry, so only
+# that is worth holding. Anything else is reported as `dropped`, not parked.
+_FULL_IEEE_RE = re.compile(r"^0x[0-9a-f]{16}$")
+
+# Devices placed late in this process whose entities did not exist yet at that
+# moment, so the name could not be derived. In memory on purpose: a missing name
+# is cosmetic, a missing room is not, and only the room is persisted.
+_LATE_NAMING = "rooms_late_naming"
 
 
 def _norm(name: str) -> str:
@@ -582,6 +616,202 @@ async def _sweep_unclaimed(
     return swept
 
 
+# ─── pending members (Odoo #2325) ───────────────────────────────────────
+
+
+def _pending_map(state: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """The pending map from state, tolerant of a missing or damaged value."""
+    value = state.get(PENDING_KEY)
+    if not isinstance(value, dict):
+        value = {}
+        state[PENDING_KEY] = value
+    return value
+
+
+def _parse_since(value: Any) -> datetime | None:
+    try:
+        return dt_util.parse_datetime(str(value))
+    except (ValueError, TypeError):
+        return None
+
+
+def _expire_pending(state: dict[str, Any], now: datetime) -> list[str]:
+    """Drop entries older than PENDING_TTL (or with an unreadable timestamp).
+
+    LOUD: one WARNING per expired member. A member that never joined within the
+    window means a sensor that is not in the flat or a wrong address, and the
+    log line is where an operator finds out. An unreadable `since` expires the
+    entry too, because an entry that can never age out is exactly the silent
+    forever-pending this exists to prevent.
+    """
+    pending = _pending_map(state)
+    expired = []
+    for ieee, entry in list(pending.items()):
+        since = _parse_since(entry.get("since")) if isinstance(entry, dict) else None
+        if since is None or now - since > PENDING_TTL:
+            expired.append(ieee)
+            del pending[ieee]
+            _LOGGER.warning(
+                "rooms-sync: pending member %s expired after %d days without "
+                "appearing in the device registry; it was never placed",
+                ieee, PENDING_TTL.days)
+    return expired
+
+
+def _place_pending(
+    hass: HomeAssistant,
+    state: dict[str, Any],
+    only_device_id: str | None = None,
+) -> int:
+    """Place pending members whose device is now in the registry.
+
+    THE RULE: only a device that has NO area is placed. A device that already
+    has one was put there by a resident (or by a later sync), and the resident
+    owns the flat after installation — the pending entry is dropped, never
+    applied over it. Returns the number placed. Does not save; the caller does.
+    """
+    pending = _pending_map(state)
+    if not pending:
+        return 0
+    dev_reg = dr.async_get(hass)
+    area_reg = ar.async_get(hass)
+    by_ieee = _ieee_index(hass)
+    placed = 0
+    for ieee, entry in list(pending.items()):
+        device_id = by_ieee.get(ieee)
+        if device_id is None or (only_device_id and device_id != only_device_id):
+            continue
+        device = dev_reg.async_get(device_id)
+        area_id = entry.get("area_id") if isinstance(entry, dict) else None
+        del pending[ieee]
+        if device is None:
+            continue
+        if device.area_id is not None:
+            _LOGGER.info(
+                "rooms-sync: pending member %s already has an area; left where "
+                "it is", ieee)
+            continue
+        if not area_id or area_reg.async_get_area(area_id) is None:
+            _LOGGER.warning(
+                "rooms-sync: pending member %s joined but its room no longer "
+                "exists; not placed", ieee)
+            continue
+        dev_reg.async_update_device(device_id, area_id=area_id)
+        placed += 1
+        taken = _names_in_area(dev_reg, area_id)
+        if not _name_device_if_unnamed(hass, dev_reg, device_id, area_id, taken):
+            # Entities may not exist yet; the entity listener names it later.
+            hass.data.setdefault(DOMAIN, {}).setdefault(_LATE_NAMING, set()).add(
+                device_id)
+        _LOGGER.info("rooms-sync: pending member %s placed on arrival", ieee)
+    return placed
+
+
+def _save_soon(hass: HomeAssistant, state: dict[str, Any]) -> None:
+    hass.async_create_task(_get_store(hass).async_save(state))
+
+
+def _reconcile_pending(hass: HomeAssistant, only_device_id: str | None = None) -> None:
+    """Expire old entries, place the ones that arrived, save if anything moved."""
+    state = _get_state(hass)
+    if not _pending_map(state):
+        return
+    before = len(_pending_map(state))
+    expired = _expire_pending(state, dt_util.utcnow())
+    placed = _place_pending(hass, state, only_device_id)
+    if expired or placed or len(_pending_map(state)) != before:
+        _save_soon(hass, state)
+
+
+def async_setup_pending_members(hass: HomeAssistant) -> None:
+    """Wire the listeners that make a late join land in its room.
+
+    * device registry created/updated -> place that device if it is pending;
+    * entity registry created -> give a late-placed device its name once its
+      entities exist;
+    * once now and every few hours -> expire old entries and catch up on devices
+      that appeared while nobody listened (Core restart, missed event).
+    """
+
+    @callback
+    def _on_device(event: Event) -> None:
+        if event.data.get("action") not in ("create", "update"):
+            return
+        data = hass.data.get(DOMAIN)
+        if not data or not data.get("state", {}).get(PENDING_KEY):
+            return
+        _reconcile_pending(hass, event.data.get("device_id"))
+
+    @callback
+    def _on_entity(event: Event) -> None:
+        if event.data.get("action") != "create":
+            return
+        late: set[str] | None = hass.data.get(DOMAIN, {}).get(_LATE_NAMING)
+        if not late:
+            return
+        entry = er.async_get(hass).async_get(event.data.get("entity_id", ""))
+        device_id = entry.device_id if entry else None
+        if device_id not in late:
+            return
+        dev_reg = dr.async_get(hass)
+        device = dev_reg.async_get(device_id)
+        if device is None or device.area_id is None:
+            late.discard(device_id)
+            return
+        taken = _names_in_area(dev_reg, device.area_id)
+        if _name_device_if_unnamed(hass, dev_reg, device_id, device.area_id, taken):
+            late.discard(device_id)
+
+    @callback
+    def _sweep(_now: Any = None) -> None:
+        _reconcile_pending(hass)
+
+    unsubs = [
+        hass.bus.async_listen(dr.EVENT_DEVICE_REGISTRY_UPDATED, _on_device),
+        hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, _on_entity),
+        async_track_time_interval(hass, _sweep, _PENDING_SWEEP_EVERY),
+    ]
+    hass.data[DOMAIN]["rooms_pending_unsubs"] = unsubs
+    # Catch up once now: a device may have appeared before this listener existed.
+    _sweep()
+
+
+class GARoomsPendingView(HomeAssistantView):
+    """``GET /api/greenautarky_site/rooms/pending`` — what is still waiting.
+
+    Pending members must be VISIBLE, not just held: an operator (and ga_manager)
+    can read how many sensors are waiting for their device, since when, and
+    when each one expires. Plain ``area_id`` as in the sync response; a caller
+    that forwards it must pseudonymise first.
+    """
+
+    url = "/api/greenautarky_site/rooms/pending"
+    name = "api:greenautarky_site:rooms_pending"
+    requires_auth = True
+
+    async def get(self, request: web.Request) -> web.Response:
+        hass: HomeAssistant = request.app["hass"]
+        state = _get_state(hass)
+        expired = _expire_pending(state, dt_util.utcnow())
+        if expired:
+            await _get_store(hass).async_save(state)
+        items = []
+        for ieee, entry in sorted(_pending_map(state).items()):
+            since = _parse_since(entry.get("since"))
+            items.append({
+                "ieee": ieee,
+                "area_id": entry.get("area_id"),
+                "since": entry.get("since"),
+                "expires_at": (since + PENDING_TTL).isoformat() if since else None,
+            })
+        return self.json({
+            "count": len(items),
+            "ttl_days": PENDING_TTL.days,
+            "expired": len(expired),
+            "pending": items,
+        })
+
+
 class GARoomsSyncView(HomeAssistantView):
     """``POST /api/greenautarky_site/rooms/sync`` — create rooms, place devices.
 
@@ -657,6 +887,12 @@ class GARoomsSyncView(HomeAssistantView):
         # {area_id: the ref of the room that took it}, so a REAL collision can
         # name the room it collided with instead of gesturing at one.
         claimed_by: dict[str, str | None] = {}
+
+        pending = _pending_map(state)
+        now = dt_util.utcnow()
+        expired = _expire_pending(state, now)
+        # Entries NOT from this request must not be mistaken for it below.
+        dropped_total = 0
 
         results: list[dict[str, Any]] = []
         failures = 0
@@ -832,7 +1068,7 @@ class GARoomsSyncView(HomeAssistantView):
                 claimed.add(area.id)
                 claimed_by[area.id] = ref
 
-                assigned, unknown = 0, []
+                assigned, unknown, held, dropped = 0, [], [], []
                 # Names already in this room, so two valves do not both become
                 # "Thermostat 1".
                 taken = _names_in_area(dev_reg, area.id)
@@ -843,10 +1079,32 @@ class GARoomsSyncView(HomeAssistantView):
                     if device_id is None:
                         # Almost always "not interviewed yet" rather than an
                         # error: the sensor has not appeared in the device
-                        # registry. Named so the caller can retry rather than
-                        # assuming success.
+                        # registry. It is HELD, not forgotten: it is placed
+                        # when the device appears (see async_setup_pending_
+                        # members), and counted so the caller sees a partial
+                        # result instead of a bare success.
                         unknown.append(ieee)
+                        if (
+                            _FULL_IEEE_RE.match(ieee)
+                            and (ieee in pending or len(pending) < MAX_PENDING)
+                        ):
+                            old = pending.get(ieee)
+                            pending[ieee] = {
+                                "area_id": area.id,
+                                # An unchanged entry keeps its age, so a
+                                # redelivery loop cannot keep it alive forever.
+                                "since": (old or {}).get("since") or now.isoformat(),
+                            }
+                            held.append(ieee)
+                        else:
+                            dropped.append(ieee)
+                            dropped_total += 1
+                            _LOGGER.warning(
+                                "rooms-sync: member %r cannot be held (not a "
+                                "full Zigbee IEEE, or the pending list is "
+                                "full); it will not be placed", ieee)
                         continue
+                    pending.pop(ieee, None)
                     dev_reg.async_update_device(device_id, area_id=area.id)
                     assigned += 1
                     # Placement is the moment the name can be derived: the room
@@ -873,7 +1131,12 @@ class GARoomsSyncView(HomeAssistantView):
                     "name_conflict": name_conflict,
                     "renamed_by_resident": renamed_by_resident,
                     "members_assigned": assigned,
+                    # Legacy: everything not placed NOW (held + dropped).
                     "members_unknown": unknown,
+                    # Held for placement on arrival (Odoo #2325).
+                    "members_pending": held,
+                    # Cannot be held: never placed unless the list is fixed.
+                    "members_dropped": dropped,
                 })
             except Exception as exc:  # broad ON PURPOSE — reported, not swallowed
                 # Counted and named per room, so the answer can never read as a
@@ -895,6 +1158,8 @@ class GARoomsSyncView(HomeAssistantView):
                     "renamed_by_resident": False,
                     "members_assigned": 0,
                     "members_unknown": [],
+                    "members_pending": [],
+                    "members_dropped": [],
                 })
 
         # A failed room claimed no area, so an area that SHOULD have been
@@ -903,16 +1168,21 @@ class GARoomsSyncView(HomeAssistantView):
         # batch with any failure in it sweeps nothing.
         swept = await _safe_sweep(hass, claimed, state) if first_sync and not failures else []
 
+        # Members from EARLIER syncs whose device has arrived since (a missed
+        # event, or Core restarted in between).
+        placed_late = _place_pending(hass, state)
+
         state[STATE_KEY] = installed
         await _get_store(hass).async_save(state)
 
         _LOGGER.info(
-            "rooms-sync: %d room(s) — %d created, %d device(s) placed, %d unknown, "
-            "%d unclaimed area(s) swept, %d room(s) FAILED",
+            "rooms-sync: %d room(s) — %d created, %d device(s) placed, %d pending, "
+            "%d dropped, %d unclaimed area(s) swept, %d room(s) FAILED",
             len(results),
             sum(1 for r in results if r["created"]),
             sum(r["members_assigned"] for r in results),
-            sum(len(r["members_unknown"]) for r in results),
+            sum(len(r["members_pending"]) for r in results),
+            dropped_total,
             len(swept),
             failures,
         )
@@ -923,6 +1193,17 @@ class GARoomsSyncView(HomeAssistantView):
             "swept": len(swept),
             "ok": failures == 0,
             "failed": failures,
+            # Odoo #2325: the three numbers a caller needs to say "partial".
+            # placed  — devices placed by this request (plus any that were
+            #           already waiting from an earlier one and have arrived);
+            # pending — members of THIS request held until their device joins;
+            # dropped — members that cannot be held and will never be placed.
+            # pending_total is the whole waiting list, expired what aged out.
+            "placed": sum(r["members_assigned"] for r in results) + placed_late,
+            "pending": sum(len(r["members_pending"]) for r in results),
+            "dropped": dropped_total,
+            "pending_total": len(pending),
+            "expired": len(expired),
         }
         # 207 rather than 200 when a room failed: a caller that checks for 200
         # sees the difference, and one that only checks 2xx still finds `ok`
