@@ -1,3 +1,13 @@
+## 2.18.3
+
+**Room members that are not in the device registry yet are held and placed when they appear (Odoo #2325).** Before: `rooms/sync` placed only IEEEs already in the registry; the rest came back in `members_unknown` and were forgotten while the job read "succeeded". After a gateway replacement or reflash with a Zigbee restore, or a sensor placed in the app before its interview, the room stayed empty for good: no heating plan, no `radiator_data`.
+
+- **Held, persisted.** An unplaced member with a full IEEE is kept in the component's own store (`rooms_pending_members`: IEEE -> room, since). It survives a Core restart.
+- **Placed on arrival.** A device registry `create`/`update` event places a pending device in its room, and only if the device has no area yet. A device that already has an area (a resident moved it, or HA suggested one) is never moved; its pending entry is dropped. A room the resident deleted in the meantime is not recreated: the member is not placed (WARNING). A catch-up pass runs at setup and every 6 hours, for devices that joined while nobody listened. A late-placed device is named ("Thermostat 1") once its entities exist.
+- **Counted.** The sync answer gains `placed`, `pending` (this request's members held for their device), `dropped` (cannot be held: not a full IEEE, or the list of 256 is full; never placed), `pending_total` and `expired`; each room gains `members_pending` and `members_dropped`. `members_unknown` keeps its meaning (everything not placed now = pending + dropped), so a caller that reads only it behaves as before. Status stays 200: nothing failed, the rest is on its way.
+- **Not held forever.** An entry expires after 30 days (WARNING in the log, `expired` in the next answer). A redelivery of the same member does not renew it. New read-only `GET /api/greenautarky_site/rooms/pending` lists what is waiting: IEEE, plain `area_id`, since, expires_at.
+- Limit: pending entries are placed by IEEE only; a Zigbee device that re-pairs under another IEEE is a different device. A device already placed by a later sync is left alone, as before (a sync is the installer's word at installation).
+
 ## 2.18.2
 
 The resident's account step and the setup page no longer have dead ends (Odoo #2287). Seen on a device: account created, then an endless spinner, a consent page without text, a restart from the welcome page, and a 401 on the same address.

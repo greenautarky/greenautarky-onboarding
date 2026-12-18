@@ -33,4 +33,16 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+
+    # A Zigbee device that JOINS LATER (Odoo #2325): the sensor platform keeps
+    # its add-entities callback and this service creates a device through it, in
+    # the order zigbee2mqtt's MQTT discovery does it (device first, entities
+    # with it). Nothing is created until it is called, so the pinned flat above
+    # is unchanged for every other e2e test.
+    async def _join(call) -> None:
+        from .sensor import join_device
+
+        join_device(hass, call.data["ieee"], call.data["name"])
+
+    hass.services.async_register(DOMAIN, "join", _join)
     return True

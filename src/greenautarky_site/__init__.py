@@ -102,7 +102,7 @@ from .onboarding import (
 )
 from .onboarding.forgot_password_link import async_patch_authorize_page
 from .onboarding.pin import _migrate_legacy_pin
-from .rooms_sync import GARoomsSyncView
+from .rooms_sync import GARoomsPendingView, GARoomsSyncView, async_setup_pending_members
 from .scoping import (
     GAEntityScopingView,
     GAHomeModelView,
@@ -323,6 +323,8 @@ async def _async_setup_common(hass: HomeAssistant) -> bool:
         _LOGGER.info("onboarding state migrated (invite hashes / legacy PIN flag)")
 
     hass.data[DOMAIN] = {"store": store, "state": state}
+    # Odoo #2325: place rooms' members that joined after the sync (late join).
+    async_setup_pending_members(hass)
 
     # Register onboarding HTTP views (always — status check needs to work)
     hass.http.register_view(GAOnboardingPageView())
@@ -338,6 +340,9 @@ async def _async_setup_common(hass: HomeAssistant) -> bool:
     # installation, before anyone has onboarded. Reached through
     # Supervisor's Core proxy, so it needs no user account.
     hass.http.register_view(GARoomsSyncView())
+    # Odoo #2325: members whose device is not in the registry yet are held and
+    # placed when it appears; this lists what is still waiting.
+    hass.http.register_view(GARoomsPendingView())
     hass.http.register_view(GAOnboardingCompleteView())
     hass.http.register_view(GAOnboardingCreateUserView())
     hass.http.register_view(GAOnboardingResetView())
