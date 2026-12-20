@@ -31,7 +31,6 @@ otherwise the join step cannot be driven and the test skips.
 
 from __future__ import annotations
 
-import os
 import secrets
 from pathlib import Path
 
@@ -44,6 +43,7 @@ playwright_async = pytest.importorskip(
 pytestmark = [pytest.mark.e2e, pytest.mark.asyncio]
 
 from device_target import DEVICE_URL  # noqa: E402
+
 from .test_resident_settings_e2e import (  # noqa: E402
     ADMIN,
     MASTER,

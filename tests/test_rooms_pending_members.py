@@ -117,7 +117,7 @@ async def test_a_resident_move_after_the_late_placement_stays(hass, config_entry
     await _post(hass, [{**ROOM, "members": [IEEE_A]}])
     # The device joins and the resident puts it in their own room at once.
     _device(hass, IEEE_A, suggested_area=None)
-    dev = [d for d in dr.async_get(hass).devices.values()][0]
+    dev = next(iter(dr.async_get(hass).devices.values()))
     dr.async_get(hass).async_update_device(dev.id, area_id=residents_room.id)
     await hass.async_block_till_done()
 
@@ -162,7 +162,7 @@ async def test_room_deleted_before_the_join_means_no_placement(hass, config_entr
 
 
 async def test_pending_is_persisted_and_survives_a_restart(hass, config_entry):
-    state = _seed(hass)
+    _seed(hass)
     await _post(hass, [{**ROOM, "members": [IEEE_A]}])
     saved = hass.data[DOMAIN]["store"].saved
     assert IEEE_A in saved[rooms_sync.PENDING_KEY]
