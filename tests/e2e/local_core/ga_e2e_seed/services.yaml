@@ -1,0 +1,12 @@
+join:
+  name: Join
+  description: A Zigbee device finishes its interview now (test only).
+  fields:
+    ieee:
+      required: true
+      selector:
+        text:
+    name:
+      required: true
+      selector:
+        text:

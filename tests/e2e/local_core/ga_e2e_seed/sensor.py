@@ -61,3 +61,16 @@ async def async_setup_entry(hass, entry, async_add_entities) -> None:
     )
     entities.append(_lqi(bridge, bridge_ieee, 255))
     async_add_entities(entities)
+    hass.data.setdefault("ga_e2e_seed", {})["add_entities"] = async_add_entities
+
+
+def join_device(hass, ieee: str, name: str) -> None:
+    """A Zigbee device that finishes its interview now: no room of its own."""
+    device = DeviceInfo(
+        identifiers={("mqtt", f"zigbee2mqtt_{ieee}")},
+        name=name,
+        model="TRVZB",
+        manufacturer="e2e",
+    )
+    hass.data["ga_e2e_seed"]["add_entities"](
+        [_battery(device, ieee, 77), _lqi(device, ieee, 180)])
