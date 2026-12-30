@@ -1,4 +1,9 @@
-"""Device tier — the PIN reset works on a real device (ADR-0040).
+"""Device tier — the PIN reset works on a real device (ADR-0040; enabled again in 2.17.3).
+
+Journey of the K31 gate: a resident forgot the password -> resets it with the
+sticker PIN -> logs in with the new password -> the household has been told
+(persistent notification). Against 2.17.2 and older (reset disabled, F3a) the
+POST answers 403 password_reset_disabled and this test fails at the reset step.
 
 The unit tests prove the endpoints against Home Assistant's provider in a test
 harness. This proves them against the device's own users, in the order the
@@ -124,6 +129,20 @@ async def _get(session, headers, path):
         return r.status, await r.json()
 
 
+async def _notifications(session, access_token: str) -> dict:
+    """Home Assistant's persistent notifications as the logged-in user sees them
+    (websocket ``persistent_notification/get``), keyed by notification id."""
+    async with session.ws_connect(f"{DEVICE_URL}/api/websocket") as ws:
+        assert (await ws.receive_json())["type"] == "auth_required"
+        await ws.send_json({"type": "auth", "access_token": access_token})
+        assert (await ws.receive_json())["type"] == "auth_ok"
+        await ws.send_json({"id": 1, "type": "persistent_notification/get"})
+        answer = await ws.receive_json()
+    assert answer.get("success"), answer
+    result = answer["result"]
+    return result if isinstance(result, dict) else {n["notification_id"]: n for n in result}
+
+
 async def _try_login(session, username: str, password: str) -> bool:
     try:
         await _login(session, username, password)
@@ -158,6 +177,7 @@ async def test_a_household_password_is_reset_with_the_sticker_pin() -> None:
             username = (await r.json())["username"]
         _st, listing = await _get(session, master_h, "sub_user/list")
         uid = next(u["user_id"] for u in listing["sub_users"] if u.get("name") == name)
+        notes_before = set(await _notifications(session, master_tokens["access_token"]))
 
         try:
             # A session opened with the OLD password — e.g. a phone still
@@ -184,7 +204,10 @@ async def test_a_household_password_is_reset_with_the_sticker_pin() -> None:
             st, body = await _post(session, {}, "password_reset",
                                    {"pin": pin, "username": username,
                                     "new_password": new_pw})
-            assert st == 200, body
+            assert st == 200, (
+                f"{st} {body} - 403 password_reset_disabled means the device still "
+                "runs greenautarky-site < 2.17.3 (reset switched off, F3a)"
+            )
 
             assert await _try_login(session, username, new_pw), "new password refused"
             assert not await _try_login(session, username, old_pw), (
@@ -197,6 +220,17 @@ async def test_a_household_password_is_reset_with_the_sticker_pin() -> None:
             assert await _refresh(session, master_refresh) == 200, (
                 "resetting a sub-user ended the MASTER's session"
             )
+            # The household was told (read with the master's session, which the
+            # reset of the sub-user did not end). Memory only: a restart clears it.
+            fresh = await _notifications(session, master_tokens["access_token"])
+            added = [n for k, n in fresh.items() if k not in notes_before]
+            assert any(
+                "Your password was reset on " in n.get("message", "")
+                and "contact support" in n.get("message", "")
+                for n in added
+            ), f"no password-reset notification after the reset: {added}"
+            assert not any(new_pw in n.get("message", "") or pin in n.get("message", "")
+                           for n in added), "a secret is in the notification"
         finally:
             await _post(session, master_h, "sub_user/remove", {"sub_user_id": uid})
 

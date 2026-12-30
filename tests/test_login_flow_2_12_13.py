@@ -175,19 +175,37 @@ class _P:
 # ---------------------------------------------------------------- F3 -------
 
 
-@pytest.mark.parametrize("view", [GAPasswordResetUsersView, GAPasswordResetView])
-async def test_pin_only_password_reset_is_disabled_over_http(hass, hass_client_no_auth, view):
+async def test_pin_only_password_reset_is_enabled_over_http(hass, hass_client_no_auth):
+    """2.17.3: the PIN-only reset is ON again (Thomas, 2026-12-16; F3a of Odoo
+    #1895 is accepted risk until the device-key confirmation of Odoo #1915).
+    Pinned over real HTTP with the shipped default: a wrong pin is a 401 that
+    counts toward the backoff (it was 403 password_reset_disabled for every pin).
+    The success path itself is test_password_reset_views.py."""
     await _stack(hass, hass_client_no_auth, completed=True)
     client = await hass_client_no_auth()
-    path = "password_reset/users" if view is GAPasswordResetUsersView else "password_reset"
-    # The CORRECT pin must not open it either.
+    for path in ("password_reset/users", "password_reset"):
+        bad = await client.post(
+            f"{PREFIX}/{path}",
+            json={"pin": "000000", "username": "a@x.invalid", "new_password": "new-pass-123"},
+        )
+        assert bad.status == 401, (path, bad.status)
+        assert (await bad.json()).get("code") != "password_reset_disabled"
+
+
+@pytest.mark.parametrize("path", ["password_reset/users", "password_reset"])
+async def test_the_reset_kill_switch_still_disables_it(hass, hass_client_no_auth, monkeypatch, path):
+    """The switch is kept: flipping PIN_ONLY_RESET_ENABLED to False must still
+    answer 403 password_reset_disabled even for the CORRECT pin."""
+    from greenautarky_site.onboarding import password_reset
+
+    monkeypatch.setattr(password_reset, "PIN_ONLY_RESET_ENABLED", False)
+    await _stack(hass, hass_client_no_auth, completed=True)
+    client = await hass_client_no_auth()
     resp = await client.post(
         f"{PREFIX}/{path}", json={"pin": PIN, "username": "a@x.invalid", "new_password": "new-pass-123"}
     )
     assert resp.status == 403
-    body = await resp.json()
-    assert body["code"] == "password_reset_disabled"
-    assert "contact support" in body["message"].lower()
+    assert (await resp.json())["code"] == "password_reset_disabled"
 
 
 async def test_the_pin_is_not_forwarded_in_a_redirect(hass, hass_client_no_auth):
