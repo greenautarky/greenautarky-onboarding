@@ -1,5 +1,8 @@
 """The PIN-gated password reset — the endpoints behind the login page's link.
 
+Since 2.17.3 these run against the SHIPPED default (reset enabled); before, an
+autouse fixture switched the reset on because the default was off (2.12.13, F3a).
+
 ``onboarding/password_reset.py`` shipped with no test at all. ADR-0040 makes
 it the resident's only way back in after a forgotten password, so its three
 promises get pinned here, against Home Assistant's REAL auth provider:
@@ -35,13 +38,13 @@ from greenautarky_site.onboarding.password_reset import (
 PIN = "123456"
 
 
-@pytest.fixture(autouse=True)
-def _reset_enabled(monkeypatch):
-    """These tests pin the reset LOGIC for when a second factor re-enables it.
-    The shipped default (disabled, F3a) is pinned in test_pin_only_reset_disabled.py."""
+def test_the_reset_ships_enabled():
+    """2.17.3: the shipped default is ON (Thomas, 2026-12-16). Every test below
+    runs against that default - nothing patches the switch."""
     from greenautarky_site.onboarding import password_reset
 
-    monkeypatch.setattr(password_reset, "PIN_ONLY_RESET_ENABLED", True)
+    assert password_reset.PIN_ONLY_RESET_ENABLED is True
+
 
 OLD_PW = "old-password-1"
 NEW_PW = "new-password-2"

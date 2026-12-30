@@ -62,6 +62,16 @@ exponential-backoff counter (`pw_reset_pin_attempts` + a
 After 2 failed attempts the backoff starts at 5s and doubles, capped at
 `PIN_MAX_DELAY` (defined in `const.py`).
 
+## PIN-only reset: accepted risk (2.17.3)
+
+2.12.13 switched the reset off (Odoo #1895, F3a: the label PIN is permanent, the
+endpoint is reachable from the internet). 2.17.3 switched it on again by owner
+decision (2026-12-16) because residents were locked out. **F3a is accepted risk
+until Odoo #1915** (press-to-confirm on the device key, V1.7). Compensating
+controls: the backoff above, an audit line per attempt (`GA-AUDIT password_reset
+...`, no secrets) and a notification to the residents after every success.
+`PIN_ONLY_RESET_ENABLED` in `onboarding/password_reset.py` is the kill switch.
+
 ## Threat model — what we DEFEND against
 
 - Customer-installed addon trying to exfiltrate console-login secret
