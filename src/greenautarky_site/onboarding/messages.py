@@ -19,6 +19,7 @@ _DE = {
         "Zu viele Versuche. Bitte warten Sie {wait} und versuchen Sie es dann erneut."
     ),
     "fields_required": "Bitte füllen Sie Name, E-Mail-Adresse und Passwort aus.",
+    "password_too_short": "Das Passwort muss mindestens {min} Zeichen lang sein.",
     "credential_failed": (
         "Das Konto konnte nicht angelegt werden. Bitte versuchen Sie es erneut."
     ),
@@ -46,6 +47,7 @@ _EN = {
     ),
     "rate_limited": "Too many attempts. Please wait {wait} and try again.",
     "fields_required": "Please fill in name, e-mail address and password.",
+    "password_too_short": "The password must have at least {min} characters.",
     "credential_failed": "The account could not be created. Please try again.",
     "account_exists": (
         "An account was already created on this device ({hint}). Sign in with "

@@ -24,8 +24,9 @@ from homeassistant.components.http import HomeAssistantView
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
-from ..const import PIN_MAX_DELAY
+from ..const import PIN_MAX_DELAY, SUB_USER_MIN_PASSWORD_LEN
 from ..store import _async_get_hass_provider, _get_state, _get_store
+from .messages import lang_of, msg
 from .pin import _pin_file_path, _pin_required
 
 _LOGGER = logging.getLogger(__name__)
@@ -363,6 +364,21 @@ class GAPasswordResetView(HomeAssistantView):
             return self.json(
                 {"error": "User not found or not resettable"},
                 status_code=404,
+            )
+
+        # Same minimum as for every password that is being set (the page asks for
+        # it too). After the PIN check, so a PIN attempt is counted as before.
+        if len(str(new_password)) < SUB_USER_MIN_PASSWORD_LEN:
+            _audit(request, "reset", "refused_short_password", target_user.id)
+            return self.json(
+                {
+                    "error": msg(
+                        "password_too_short",
+                        lang_of(body.get("language")),
+                        min=SUB_USER_MIN_PASSWORD_LEN,
+                    )
+                },
+                status_code=400,
             )
 
         # Change password

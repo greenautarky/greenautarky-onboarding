@@ -1,3 +1,10 @@
+## Unreleased
+
+**One minimum password length for every account password the server sets.**
+
+- **Before:** the wizard page asked for 8 characters, but the server only checked that the wizard account's password and a reset password were not empty. Household members already had the 8-character minimum on the server.
+- **After:** `create_user` (first account and "replace account") and `password_reset` answer 400 below `SUB_USER_MIN_PASSWORD_LEN` (8), with a message in German (default) or English. Existing passwords are not re-judged: signing in and the account step's "same address, same password" path work as before, whatever the length.
+
 ## 2.18.4
 
 The PIN-only password reset works again (owner decision 2026-12-16 for BOSv1.6.2, confirmed for BOSv1.6.3 on 2026-12-31). Forward port of 2.17.3: 2.18.0 to 2.18.3 still had the reset switched off, so a device updated from BOSv1.6.2 would have lost it.
