@@ -1,4 +1,4 @@
-## Unreleased
+## 2.18.5
 
 **One minimum password length for every account password the server sets.**
 
