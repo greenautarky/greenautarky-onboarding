@@ -29,7 +29,11 @@ from .. import dashboards
 from ..bypass_cookie import set_bypass_cookie
 from ..consent import async_record_consent, get_outdated_consents
 from ..console_as import ACCOUNT_MARKER_KEY, record_account
-from ..const import REQUIRED_FOR_COMPLETE, SITE_DEFAULT_LANGUAGE
+from ..const import (
+    REQUIRED_FOR_COMPLETE,
+    SITE_DEFAULT_LANGUAGE,
+    SUB_USER_MIN_PASSWORD_LEN,
+)
 from ..household.dashboards_admin import _reconcile_dashboard_visibility
 from ..household.masters import _read_master_user_ids, _write_master_users
 from ..household.sub_users import _async_create_linked_person
@@ -902,7 +906,15 @@ class GAOnboardingCreateUserView(HomeAssistantView):
         # person walks once; it has to survive being walked twice.
         created_here = False
         state, existing_user, credentials = await _async_account_state(hass, provider, username)
+        # The minimum length applies to a password that is being SET. An existing
+        # account (adopt / heal below) is checked against what it has, however
+        # short. Asked again before the same-address replace, which sets one too.
+        # Both checks sit BEFORE any account is deleted.
+        too_short = len(str(password)) < SUB_USER_MIN_PASSWORD_LEN
+        short_message = msg("password_too_short", lang, min=SUB_USER_MIN_PASSWORD_LEN)
         if state == "absent":
+            if too_short:
+                return self.json_message(short_message, status_code=400)
             # A SECOND ADDRESS FOR THE SAME RUN. This run already created its
             # account (a page reload during the consent recovery of Odoo #1695
             # restarts the wizard at the account step with `account` in
@@ -1001,6 +1013,8 @@ class GAOnboardingCreateUserView(HomeAssistantView):
                         },
                         status=409,
                     )
+                if too_short:
+                    return self.json_message(short_message, status_code=400)
                 if err := throttle(hass, "replace", limit=10, window_s=600, lang=lang):
                     return err
                 await _async_delete_run_account(hass, provider, run_state, replaceable)

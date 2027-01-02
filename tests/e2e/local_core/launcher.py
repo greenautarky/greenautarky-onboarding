@@ -109,10 +109,12 @@ def status_report(release: str, core: str, os_version: str = "17.1.ga1") -> dict
 
 
 class LocalCore:
-    def __init__(self, hass_bin: str, bundle: Path, config: Path, port: int,
-                 site: Path | None = None) -> None:
+    def __init__(self, hass_bin: str, bundle: Path | None, config: Path,
+                 port: int, site: Path | None = None) -> None:
         self.hass_bin = hass_bin
-        self.bundle = Path(bundle)
+        # None: run without ga_frontend_bundle (the wizard, the password reset
+        # page and the login page do not need it).
+        self.bundle = Path(bundle) if bundle else None
         self.site = Path(site) if site else REPO / "src" / "greenautarky_site"
         self.config = Path(config)
         self.port = port
@@ -123,22 +125,35 @@ class LocalCore:
         self._log = None
 
     # -- config -----------------------------------------------------------
-    def prepare(self, release: str = "BOSv1.6.1-rc2", core: str = "2026.10.4") -> None:
+    def prepare(self, release: str = "BOSv1.6.1-rc2", core: str = "2026.10.4",
+                *, onboarding_pin: str | None = None,
+                wizard_done: bool = True) -> None:
+        """``wizard_done=False``: a device whose GA setup wizard has not run."""
         if self.config.exists():
             shutil.rmtree(self.config)
         cc = self.config / "custom_components"
         cc.mkdir(parents=True)
         (cc / "greenautarky_site").symlink_to(self.site)
-        (cc / "ga_frontend_bundle").symlink_to(
-            self.bundle / "custom_components" / "ga_frontend_bundle")
+        config = CONFIG_YAML.format(port=self.port)
+        if self.bundle:
+            (cc / "ga_frontend_bundle").symlink_to(
+                self.bundle / "custom_components" / "ga_frontend_bundle")
+        else:
+            config = (config.replace("ga_frontend_bundle:\n", "")
+                      .replace("    custom_components.ga_frontend_bundle: info\n", ""))
         shutil.copytree(HERE / "ga_e2e_seed", cc / "ga_e2e_seed")
-        (self.config / "configuration.yaml").write_text(CONFIG_YAML.format(port=self.port))
-        # GA onboarding finished, or every route redirects to the wizard.
+        (self.config / "configuration.yaml").write_text(config)
         storage = self.config / ".storage"
         storage.mkdir()
+        if onboarding_pin:  # the sticker PIN, where provisioning puts it
+            (storage / "greenautarky_secrets").mkdir()
+            (storage / "greenautarky_secrets" / "onboarding_pin").write_text(
+                onboarding_pin)
+        # GA onboarding finished, or every route redirects to the wizard. A
+        # pending wizard has to be stored too: NO stored state counts as done.
         (storage / "greenautarky_site").write_text(json.dumps({
             "version": 2, "minor_version": 1, "key": "greenautarky_site",
-            "data": {"completed": True, "steps_done": [], "consents": {}},
+            "data": {"completed": wizard_done, "steps_done": [], "consents": {}},
         }))
         # Home Assistant's OWN onboarding done, or the frontend redirects to it.
         (storage / "onboarding").write_text(json.dumps({
@@ -151,10 +166,11 @@ class LocalCore:
         # start (lovelace._async_migrate_default_config) — without one the
         # frontend redirects /lovelace/* to /home. A device has been through many
         # boots; a throwaway Core has had none, so seed what the first boot writes.
-        (storage / "lovelace").write_text(json.dumps({
-            "version": 1, "minor_version": 1, "key": "lovelace",
-            "data": {"config": {"strategy": {"type": "custom:ga-home"}}},
-        }))
+        if wizard_done and self.bundle:
+            (storage / "lovelace").write_text(json.dumps({
+                "version": 1, "minor_version": 1, "key": "lovelace",
+                "data": {"config": {"strategy": {"type": "custom:ga-home"}}},
+            }))
         self.write_status(release, core)
         subprocess.run(
             [self.hass_bin, "--script", "auth", "-c", str(self.config), "add", *ADMIN],
@@ -218,6 +234,44 @@ class LocalCore:
                     "grant_type": "authorization_code", "code": code,
                     "client_id": self.client_id}) as r:
                 return (await r.json())["access_token"]
+
+    async def admin_call(self, *commands: dict) -> list:
+        """Run websocket commands as the throwaway admin, return their results."""
+        admin_token = await self.token(*ADMIN)
+        results = []
+        async with aiohttp.ClientSession() as s, s.ws_connect(self.url + "/api/websocket") as ws:
+            await ws.receive_json()
+            await ws.send_json({"type": "auth", "access_token": admin_token})
+            assert (await ws.receive_json())["type"] == "auth_ok"
+            for i, payload in enumerate(commands, 1):
+                await ws.send_json({"id": i, **payload})
+                msg = await ws.receive_json()
+                assert msg.get("success"), msg.get("error")
+                results.append(msg["result"])
+        return results
+
+    async def create_resident(self, username: str, password: str) -> str:
+        """A NON-admin account, made through HA's admin API (no length rule)."""
+        [res] = await self.admin_call({
+            "type": "config/auth/create", "name": username,
+            "group_ids": ["system-users"], "local_only": False})
+        uid = res["user"]["id"]
+        await self.admin_call({
+            "type": "config/auth_provider/homeassistant/create",
+            "user_id": uid, "username": username, "password": password})
+        return uid
+
+    async def can_log_in(self, username: str, password: str) -> bool:
+        """Does Home Assistant's own login flow accept these credentials?"""
+        async with aiohttp.ClientSession() as s:
+            async with s.post(self.url + "/auth/login_flow", json={
+                    "client_id": self.client_id, "handler": ["homeassistant", None],
+                    "redirect_uri": self.client_id}) as r:
+                flow = await r.json()
+            async with s.post(f"{self.url}/auth/login_flow/{flow['flow_id']}", json={
+                    "client_id": self.client_id, "username": username,
+                    "password": password}) as r:
+                return (await r.json()).get("type") == "create_entry"
 
     async def create_master(self) -> str:
         """A NON-admin resident, flagged as the household master."""

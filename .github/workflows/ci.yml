@@ -50,6 +50,40 @@ jobs:
           GA_REQUIRE_BROWSER: "1"
         run: pytest tests/browser -m browser -v -o addopts=""
 
+  local-core:
+    # Browser tests against a REAL, throwaway Home Assistant Core on the runner
+    # (tests/e2e/local_core/launcher.py), no device. Today: the minimum password
+    # length in the setup wizard and on the PIN reset page.
+    # GA_REQUIRE_LOCAL_CORE=1 turns a missing requirement into a FAILURE, not a
+    # skip. Two venvs: Core's pins must not meet the test runner's.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - name: Install Home Assistant Core and the browser
+        env:
+          HA_VERSION: "2026.10.4"
+        run: |
+          python -m venv "$RUNNER_TEMP/hass"
+          "$RUNNER_TEMP/hass/bin/pip" install -q "homeassistant==$HA_VERSION"
+          # The frontend release this Core version asks for, and what the
+          # assist pipeline needs: listing services imports it, and without it
+          # the logged-in frontend never renders.
+          "$RUNNER_TEMP/hass/bin/python" -c 'import json, pathlib, homeassistant as h; c = pathlib.Path(h.__file__).parent / "components"; print(*[r for d in ("frontend", "assist_pipeline") for r in json.loads((c / d / "manifest.json").read_text())["requirements"]])' \
+            | xargs "$RUNNER_TEMP/hass/bin/pip" install -q
+          pip install -q pytest pytest-asyncio aiohttp playwright
+          playwright install chromium --with-deps
+      - name: Local Core tier
+        env:
+          GA_REQUIRE_LOCAL_CORE: "1"
+          GA_E2E_SHOTS: e2e-shots
+        # tests/conftest.py needs the HA test harness; this tier runs without it.
+        run: |
+          GA_E2E_HASS="$RUNNER_TEMP/hass/bin/hass" pytest tests/e2e/test_account_password_minimum_e2e.py \
+            -m local_core -o addopts="" --confcutdir=tests/e2e -v --tb=short
+
   build-consistency:
     # Sanity: the integration's `manifest.json` version must match
     # `pyproject.toml` version. Bumping one without the other has bitten

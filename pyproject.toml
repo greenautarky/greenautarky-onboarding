@@ -1,6 +1,6 @@
 [project]
 name = "greenautarky-site"
-version = "2.18.4"
+version = "2.18.5"
 description = "GreenAutarky tenant onboarding wizard for Home Assistant — PIN-gated setup flow, GDPR consent, password reset, signed-token operator auto-login"
 authors = [{name = "Thomas Taube", email = "thomas@greenautarky.com"}]
 license = {text = "Proprietary"}
@@ -40,9 +40,10 @@ ignore = ["E501"]  # line-length handled by formatter
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
-addopts = "-v --strict-markers -m 'not device and not e2e and not browser'"
+addopts = "-v --strict-markers -m 'not device and not e2e and not browser and not local_core'"
 markers = [
     "device: runs against a REAL device via HA API (needs GA_DEVICE_URL + master creds; canaries only)",
     "e2e: Playwright browser test against a real device (needs playwright + GA_DEVICE_URL; canaries only)",
     "browser: Playwright test of client-side code against a local fake page (needs playwright + chromium; no device)",
+    "local_core: Playwright test against a real throwaway Home Assistant Core (needs playwright + chromium + GA_E2E_HASS; no device)",
 ]
